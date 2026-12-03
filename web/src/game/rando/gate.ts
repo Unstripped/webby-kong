@@ -37,6 +37,7 @@ export interface Features {
   cbs: boolean;
   coins: boolean;
   hints: boolean;
+  bosses: boolean; // the level bosses shuffled between the levels (and with them the kong each portal admits)
 }
 
 export interface GateResult {
@@ -60,7 +61,6 @@ const PINS: Record<string, SettingValue> = {
   bananaport_rando: 0,
   blocker_selection_behavior: 0,
   bonus_barrel_auto_complete: false,
-  boss_location_rando: false,
   cannons_require_blast: false,
   cb_medal_behavior_new: 0,
   chunky_phase_slam_req: 2,
@@ -369,7 +369,9 @@ export function checkSettings(settings: Record<string, SettingValue>, options: G
     cbs,
     coins,
     hints,
+    bosses: get('boss_location_rando') === true,
   };
+  seen.add('boss_location_rando');
   const implemented = options.implemented;
   if (implemented) {
     for (const [name, on] of Object.entries(features) as [keyof Features, boolean][]) {

@@ -51,7 +51,12 @@ export const Feature = {
   cbs: 0x40,
   coins: 0x80,
   hints: 0x100,
+  bosses: 0x200,
 } as const satisfies Record<keyof Features, number>;
+
+// the level bosses' maps and the kong each Troff 'n' Scoff portal admits, Japes .. Castle (the game's own order)
+const VANILLA_BOSS_MAPS = [0x08, 0xc5, 0x9a, 0x6f, 0x53, 0xc4, 0xc7];
+const VANILLA_BOSS_KONGS = [0, 1, 3, 2, 4, 0, 2];
 
 export const LOC_OBJECT = 0;
 export const LOC_FLAG = 1;
@@ -292,6 +297,16 @@ export async function compileSeed(lanky: Lanky, features: Features): Promise<Com
     startingKongs |= 1 << k;
   }
   if (startingKong > 4 || !(startingKongs & (1 << startingKong))) throw new CompileError('the starting kong is not a starting kong');
+  // the level bosses: each level's portal leads to the seed's boss and admits its kong
+  const bossMaps = features.bosses ? list(misc.boss_maps).map((x) => num(x)) : VANILLA_BOSS_MAPS;
+  const bossKongs = list(misc.boss_kongs).map((x) => num(x));
+  if (bossMaps.length !== 7 || new Set(bossMaps).size !== 7 || bossMaps.some((m) => !VANILLA_BOSS_MAPS.includes(m))) {
+    throw new CompileError(`the seed's bosses (${bossMaps.join(', ')}) are not the seven level bosses once each`);
+  }
+  if (bossKongs.length !== 7 || bossKongs.some((k) => k < 0 || k > 4)) throw new CompileError('the seed lacks the bosses\' kongs');
+  if (!features.bosses && !features.kongs && bossKongs.some((k, i) => k !== VANILLA_BOSS_KONGS[i])) {
+    throw new CompileError('the bosses take other kongs than the game\'s own');
+  }
   // K. Rool's required keys are events JapesKeyTurnedIn (4) .. HelmKeyTurnedIn (11); the others start turned in
   const required = new Set(list(misc.krool_keys_required).map((x) => num(x) - 4));
   let keysAtStart = 0;
@@ -421,6 +436,9 @@ export async function compileSeed(lanky: Lanky, features: Features): Promise<Com
         for (const t of troff) w.u16(t);
         w.u32(shuffled);
         for (const p of [...prices.progressive.slam, ...prices.progressive.belt, ...prices.progressive.upgrade]) w.u8(p);
+        for (const m of bossMaps) w.u8(m);
+        for (const k of bossKongs) w.u8(k);
+        w.u16(0);
       },
     ],
     [CHUNK_START, start.length, () => start.forEach((p) => w.item(p))],

@@ -114,6 +114,7 @@ typedef struct {
 #define RANDO_F_CBS 0x40u
 #define RANDO_F_COINS 0x80u
 #define RANDO_F_HINTS 0x100u
+#define RANDO_F_BOSSES 0x200u     /* the level bosses shuffled between the levels */
 
 typedef struct {
     u32 features;
@@ -127,6 +128,9 @@ typedef struct {
     u8 slamPrices[3];    /* progressive moves' shop prices by the level held: slam 0..2 */
     u8 beltPrices[2];    /* belt 0..1 */
     u8 upgradePrices[3]; /* instrument upgrades 0..2 */
+    u8 bossMaps[7];      /* the boss behind each level's portal, Japes .. Castle (gWorldBossMaps) */
+    u8 bossKongs[7];     /* the kong each portal admits (gWorldRequiredKongs) */
+    u16 pad2;
 } RandoGame;
 
 /* RandoGame.shuffled: what a file holds of a shuffled type comes from the seed's locations; of the others, from their
