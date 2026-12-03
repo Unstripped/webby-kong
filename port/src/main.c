@@ -204,8 +204,9 @@ EM_JS(int, port_node_load_rom, (const char *path), {
 
 typedef struct {
     u32 frame;
-    int press;
+    int press; /* 1 press, 0 release, 2 stick */
     u16 button;
+    s8 stickX, stickY;
 } InputEvent;
 
 static InputEvent sEvents[256];
@@ -269,10 +270,17 @@ static void loadInputFile(const char *path) {
     while (fgets(line, sizeof line, f) != NULL) {
         unsigned frame;
         char verb[16], btn[16];
+        int sx, sy;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
-        if (sscanf(line, "frame %u %15s %15s", &frame, verb, btn) == 3 && sEventCount < 256) {
+        if (sscanf(line, "frame %u stick %d %d", &frame, &sx, &sy) == 3 && sEventCount < 256) {
+            sEvents[sEventCount].frame = frame;
+            sEvents[sEventCount].press = 2;
+            sEvents[sEventCount].stickX = (s8)(sx < -80 ? -80 : sx > 80 ? 80 : sx);
+            sEvents[sEventCount].stickY = (s8)(sy < -80 ? -80 : sy > 80 ? 80 : sy);
+            sEventCount++;
+        } else if (sscanf(line, "frame %u %15s %15s", &frame, verb, btn) == 3 && sEventCount < 256) {
             sEvents[sEventCount].frame = frame;
             sEvents[sEventCount].press = strcmp(verb, "press") == 0;
             sEvents[sEventCount].button = buttonByName(btn);
@@ -378,7 +386,10 @@ int main(int argc, char **argv) {
     for (i = 0; i < frames; i++) {
         for (e = 0; e < sEventCount; e++) {
             if (sEvents[e].frame == i) {
-                if (sEvents[e].press) {
+                if (sEvents[e].press == 2) {
+                    gPortHeadlessStickX = sEvents[e].stickX;
+                    gPortHeadlessStickY = sEvents[e].stickY;
+                } else if (sEvents[e].press) {
                     sHeldButtons |= sEvents[e].button;
                 } else {
                     sHeldButtons &= ~sEvents[e].button;

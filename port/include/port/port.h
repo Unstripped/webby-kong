@@ -190,6 +190,12 @@ const RandoLocation *portRandoLocationByFlag(s32 flag);
 const RandoLocation *portRandoLocationByObject(s32 map, s32 objectId);
 const RandoLocation *portRandoLocations(u32 *count);
 const RandoItem *portRandoStartItems(u32 *count);
+s32 portRandoExitRemap(s32 container, s32 *map, s32 *exit); /* the seed's level order; 1 when remapped */
+void portRandoEnemy(s32 map, u8 *spawner);            /* the enemy rando's enemy into a spawner record */
+s32 portRandoHint(s32 index, char *out, u32 size);    /* the seed's Wrinkly text `index`; 0: no hints */
+void *portRandoSpawners(s32 map, void *data);        /* the kasplat rando's rewrite of a map's spawners, or NULL */
+void portRandoSpawnersDone(void *rewritten);
+s32 spawnNodeRandoList(s32 *out, s32 max); /* src/global/1295B0_spawn_nodes.c: the map's spawners: id, entry, x, y, z */
 const u32 *portRandoFingerprint(void); /* first 16 bytes of the block's SHA-256, as 4 big-endian words */
 const u8 *portRandoHash(void);         /* the seed's display hash digits */
 const RandoInventory *portRandoInventory(void); /* the file's shuffled items, derived from its checked locations */

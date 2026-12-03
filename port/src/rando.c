@@ -6,6 +6,7 @@
  * block across a quickload as well (quicksaves are tied to the seed by the page's build id anyway). */
 #include "port_internal.h"
 #include <emscripten.h>
+#include <stdlib.h>
 #include <string.h>
 
 static u8 sBlob[RANDO_MAX_SIZE] __attribute__((aligned(8)));
@@ -19,6 +20,14 @@ typedef struct {
     u32 startCount;
     const RandoLocation *locs;
     u32 locCount;
+    const RandoExit *exits;
+    u32 exitCount;
+    const RandoEnemy *enemies;
+    u32 enemyCount;
+    const RandoKasplat *kasplats;
+    u32 kasplatCount;
+    const u16 *hints; /* offset, length per hint, then the texts */
+    u32 hintCount;
     u16 byFlag[RANDO_MAX_LOCATIONS];   /* location indices sorted by flag */
     u16 byObject[RANDO_MAX_LOCATIONS]; /* RANDO_LOC_OBJECT indices sorted by (map, objectId) */
     u32 objectCount;
@@ -85,6 +94,42 @@ static int parse(u32 size) {
             sRando.start = (const RandoItem *)data;
             sRando.startCount = c->count;
             break;
+        case RANDO_CHUNK_EXITS:
+            if (c->size != c->count * sizeof(RandoExit)) {
+                return 0;
+            }
+            sRando.exits = (const RandoExit *)data;
+            sRando.exitCount = c->count;
+            break;
+        case RANDO_CHUNK_ENEMIES:
+            if (c->size != c->count * sizeof(RandoEnemy)) {
+                return 0;
+            }
+            sRando.enemies = (const RandoEnemy *)data;
+            sRando.enemyCount = c->count;
+            break;
+        case RANDO_CHUNK_KASPLATS:
+            if (c->size != c->count * sizeof(RandoKasplat)) {
+                return 0;
+            }
+            sRando.kasplats = (const RandoKasplat *)data;
+            sRando.kasplatCount = c->count;
+            break;
+        case RANDO_CHUNK_HINTS: {
+            u32 h;
+            const u16 *t = (const u16 *)data;
+            if (c->size < c->count * 4) {
+                return 0;
+            }
+            for (h = 0; h < c->count; h++) {
+                if (c->count * 4 + t[h * 2] + t[h * 2 + 1] > c->size) {
+                    return 0;
+                }
+            }
+            sRando.hints = t;
+            sRando.hintCount = c->count;
+            break;
+        }
         case RANDO_CHUNK_LOCATIONS:
             if (c->size != c->count * sizeof(RandoLocation) || c->count > RANDO_MAX_LOCATIONS) {
                 portLog("PORT: rando: bad location table");
@@ -278,6 +323,352 @@ const RandoLocation *portRandoLocationByObject(s32 map, s32 objectId) {
         }
     }
     return NULL;
+}
+
+/* a loading zone in `container` to (*map, *exit): where the seed's level order sends it; 1 when it changed them */
+s32 portRandoExitRemap(s32 container, s32 *map, s32 *exit) {
+    u32 i;
+    if (gRandoGame == NULL) {
+        return 0;
+    }
+    for (i = 0; i < sRando.exitCount; i++) {
+        const RandoExit *e = &sRando.exits[i];
+        if (e->container == container && e->fromMap == *map && e->fromExit == *exit) {
+            PORT_TRACE(PORT_TRACE_MAP, "rando: zone in 0x%x to 0x%x/%d goes to 0x%x/%d", container, *map, *exit,
+                       e->toMap, e->toExit);
+            *map = e->toMap;
+            *exit = e->toExit;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ---- the enemy rando ----
+ * The randomizer's patcher writes each placed enemy into its spawner (randomizer/Patching/EnemyRando.py writeEnemy,
+ * DK64-Randomizer 6.0.34); this does the same to the spawner record as the map's spawners are read (src/global/
+ * 1295B0_spawn_nodes.c spawnNodeListInitFromMap). Offsets are the record's (SpawnNode); bytes 0xA-0xB stay in ROM byte
+ * order. Where the patcher rolls (sizes, the walk speed) a hash of the seed and the spawner stands in. */
+typedef struct {
+    u8 known, aggro, minSpeed, maxSpeed, air, sizeCap, size;
+} EnemyMeta;
+
+/* randomizer/Lists/EnemyTypes.py EnemyMetaData: aggro, min/max speed, air, size cap, default size */
+static const EnemyMeta kEnemyMeta[128] = {
+    [0] = { 1, 1, 15, 150, 0, 0, 80 },     [3] = { 1, 6, 15, 150, 1, 0, 50 },     [4] = { 1, 1, 15, 100, 0, 0, 50 },
+    [5] = { 1, 1, 15, 150, 1, 0, 70 },     [6] = { 1, 4, 15, 150, 0, 0, 50 },     [9] = { 1, 1, 15, 150, 0, 0, 50 },
+    [10] = { 1, 1, 15, 100, 0, 0, 50 },    [16] = { 1, 4, 15, 150, 0, 0, 50 },    [27] = { 1, 1, 15, 150, 0, 0, 65 },
+    [28] = { 1, 1, 15, 150, 1, 0, 70 },    [30] = { 1, 1, 15, 150, 0, 0, 65 },    [31] = { 1, 1, 15, 150, 0, 0, 65 },
+    [32] = { 1, 6, 15, 150, 0, 0, 0 },     [33] = { 1, 1, 15, 150, 0, 0, 80 },    [34] = { 1, 1, 15, 100, 0, 0, 50 },
+    [41] = { 1, 1, 15, 100, 0, 0, 50 },    [44] = { 1, 4, 15, 150, 0, 60, 45 },   [51] = { 1, 1, 15, 150, 0, 0, 50 },
+    [56] = { 1, 1, 15, 150, 0, 0, 50 },    [58] = { 1, 1, 15, 150, 1, 50, 50 },   [59] = { 1, 1, 15, 150, 0, 0, 64 },
+    [61] = { 1, 1, 15, 150, 0, 0, 0 },     [62] = { 1, 1, 15, 150, 0, 0, 0 },     [63] = { 1, 1, 15, 150, 0, 0, 0 },
+    [64] = { 1, 1, 15, 150, 0, 0, 0 },     [65] = { 1, 1, 15, 150, 0, 0, 0 },     [70] = { 1, 1, 15, 150, 1, 0, 70 },
+    [81] = { 1, 1, 15, 100, 0, 0, 50 },    [83] = { 1, 1, 15, 150, 1, 0, 50 },    [84] = { 1, 1, 15, 150, 0, 0, 60 },
+    [85] = { 1, 1, 15, 150, 0, 100, 100 }, [86] = { 1, 1, 15, 150, 0, 110, 110 }, [87] = { 1, 1, 15, 150, 0, 0, 160 },
+    [88] = { 1, 1, 15, 150, 0, 0, 70 },    [89] = { 1, 1, 15, 150, 0, 0, 80 },    [92] = { 1, 35, 100, 255, 0, 0, 50 },
+    [95] = { 1, 1, 15, 150, 0, 0, 55 },    [99] = { 1, 1, 15, 150, 1, 0, 70 },    [100] = { 1, 4, 15, 150, 0, 0, 140 },
+    [101] = { 1, 1, 15, 150, 0, 0, 50 },   [102] = { 1, 1, 15, 150, 0, 40, 50 },  [103] = { 1, 1, 15, 150, 0, 0, 50 },
+    [110] = { 1, 1, 15, 150, 1, 0, 75 },
+};
+
+enum { /* Enemies values and maps (randomizer/Enums) writeEnemy special-cases */
+    ENEMY_KLOBBER = 6, ENEMY_KABOOM = 16, ENEMY_KLAPTRAP_PURPLE = 30, ENEMY_KLAPTRAP_RED = 31, ENEMY_ROBO_KREMLING = 56,
+    ENEMY_SHURI = 85, ENEMY_GIMPFISH = 86, ENEMY_SPIDER_SMALL = 95,
+    MAP_JAPES_TINY_HIVE = 12, MAP_CAVES_TINY_IGLOO = 84, MAP_CAVES_DIDDY_LOWER_CABIN = 92, MAP_CAVES_DIDDY_UPPER_CABIN = 200,
+};
+static const u8 kNoSpeedMaps[] = { 78, 79, 131, 104, 136, 137 };                 /* banned_speed_maps */
+static const u8 kNoSizeMaps[] = { 78, 79, 131, 104, 136, 137, 52, 92, 93, 211 }; /* banned_size_maps */
+static const u8 kDifficultyMaps[] = { 53, 73, 155, 156, 159, 160, 161, 162, 158, 157 }; /* MAP_DIFFICULTY_ORDER */
+
+static s32 inList(const u8 *list, u32 n, s32 map) {
+    u32 i;
+    for (i = 0; i < n; i++) {
+        if (list[i] == map) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* lo..hi from the seed, the spawner and `salt` */
+static s32 enemyRoll(s32 map, s32 spawner, s32 salt, s32 lo, s32 hi) {
+    u32 h = sRando.fingerprint[0] ^ ((u32)map << 16) ^ ((u32)spawner << 8) ^ (u32)salt;
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return hi <= lo ? lo : lo + (s32)(h % (u32)(hi - lo + 1));
+}
+
+/* the spawner record `n` (a SpawnNode's first 0x16 bytes) of `map` as the seed's enemy rando has it */
+void portRandoEnemy(s32 map, u8 *n) {
+    const RandoEnemy *e = NULL;
+    const EnemyMeta *m;
+    s32 lo = 0, hi = (s32)sRando.enemyCount - 1;
+    s32 key = (map << 8) | n[0x13];
+    u8 id;
+
+    if (gRandoGame == NULL) {
+        return;
+    }
+    while (lo <= hi) {
+        s32 mid = (lo + hi) / 2;
+        s32 k = (sRando.enemies[mid].map << 8) | sRando.enemies[mid].spawner;
+        if (k == key) {
+            e = &sRando.enemies[mid];
+            break;
+        }
+        if (k < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if (e == NULL) {
+        return;
+    }
+    id = e->enemy;
+    n[0] = id;
+    m = id < 128 ? &kEnemyMeta[id] : NULL;
+    if (m != NULL && m->known) {
+        n[0x10] = m->aggro;
+        if (id == ENEMY_ROBO_KREMLING) {
+            n[0xB] = 0xC8;
+        } else if (id == ENEMY_SPIDER_SMALL) {
+            n[0x1] = 0;
+            n[0xB] = 0;
+            if (n[0x12] == 3) {
+                n[0x12] = 0; /* no respawn animation where that is how they first appear */
+            }
+            n[0x14] = 0; /* nor respawning */
+        } else if (id == ENEMY_KABOOM) {
+            n[0xA] = 0; /* the time to its uh-oh: 140, a big-endian u16 */
+            n[0xB] = 140;
+        }
+        if (m->size != 0 && !inList(kNoSizeMaps, sizeof kNoSizeMaps, map) && id != ENEMY_GIMPFISH && id != ENEMY_SHURI &&
+            !inList(kDifficultyMaps, sizeof kDifficultyMaps, map) && (gRandoGame->enemyFlags & RANDO_ENEMY_SIZES)) {
+            s32 scale = map == MAP_JAPES_TINY_HIVE ? (2 * m->size + m->size / 2 > 255 ? 255 : 2 * m->size + m->size / 2)
+                                                   : m->size;
+            s32 upper = map == MAP_CAVES_DIDDY_UPPER_CABIN ? scale : (scale + scale / 2 > 255 ? 255 : scale + scale / 2);
+            n[0xF] = (u8)enemyRoll(map, n[0x13], 1, scale * 3 / 10, upper);
+        }
+        if (m->sizeCap > 0 && n[0xF] > m->sizeCap) {
+            n[0xF] = m->sizeCap;
+        }
+        if ((id == ENEMY_KLAPTRAP_PURPLE || id == ENEMY_KLAPTRAP_RED) && map == MAP_CAVES_DIDDY_LOWER_CABIN) {
+            n[0xF] = 75;
+        }
+        if ((gRandoGame->enemyFlags & RANDO_ENEMY_SPEEDS) && !inList(kNoSpeedMaps, sizeof kNoSpeedMaps, map) &&
+            m->minSpeed > 0 && m->maxSpeed > 0) {
+            s32 chase = e->speed >= m->minSpeed && e->speed <= m->maxSpeed ? e->speed
+                                                                            : enemyRoll(map, n[0x13], 2, m->minSpeed, m->maxSpeed);
+            n[0xD] = (u8)chase;
+            n[0xC] = (u8)enemyRoll(map, n[0x13], 3, m->minSpeed, chase);
+        }
+        if (id == ENEMY_KLOBBER || id == ENEMY_KABOOM) {
+            n[0xC] = n[0xC] * 6 / 10 > 1 ? n[0xC] * 6 / 10 : 1;
+            n[0xD] = n[0xD] * 6 / 10 > 1 ? n[0xD] * 6 / 10 : 1;
+        }
+    }
+    if (map == MAP_CAVES_TINY_IGLOO && n[0x13] == 2) {
+        n[0x14] = 0; /* Tiny's 5-door igloo enemy: no respawning */
+    }
+}
+
+/* ---- the kasplat rando ----
+ * As the randomizer's patcher rewrites a map's spawners (randomizer/Patching/KasplatLocationRando.py): in the maps with
+ * kasplats of the game's own, a kasplat at a seed spot takes the spot's kong and the others go; a kasplat at a new spot
+ * gets a spawner of its own and a rectangular fence to patrol. The rewritten spawner data (native byte order, as
+ * src/global/1295B0_spawn_nodes.c reads it) is a copy for spawnNodeListInitFromMap to read; the asset is untouched. */
+#define KASPLAT_ENTRY 61 /* Enemies KasplatDK, + kong */
+static const u8 kVanillaKasplatMaps[] = { 7, 33, 38, 24, 20, 26, 30, 48, 64, 72, 87, 151, 183, 164, 170, 193, 194, 175, 174 };
+
+static s32 isKasplat(u8 entry) {
+    return entry >= KASPLAT_ENTRY && entry < KASPLAT_ENTRY + 5;
+}
+
+/* the fence (zone) records' size from `p`, and their ids */
+static u32 fenceSize(const s16 *p, u8 *usedIds) {
+    const s16 *start = p;
+    s16 points = *p++;
+    s16 entries;
+    p += points * 3;
+    entries = *p++;
+    p += entries * 5;
+    if (usedIds != NULL && p[0] >= 0 && p[0] < 256) {
+        usedIds[p[0]] = 1;
+    }
+    p += 2;
+    return (u32)((const u8 *)p - (const u8 *)start);
+}
+
+void *portRandoSpawners(s32 map, void *data) {
+    static u8 usedFences[256];
+    static u8 usedSpawners[256];
+    const RandoKasplat *add[32];
+    u8 addFence[32];
+    u32 adds = 0;
+    u32 i;
+    s32 j;
+    s32 vanillaMap;
+    const s16 *fenceSrc = NULL;
+    const u8 *spawnerSrc = NULL;
+    s16 fences = 0;
+    s16 spawners = 0;
+    u32 spawnerBytes = 0;
+    s16 kept = 0;
+    s32 next;
+    u8 *out;
+    u8 *o;
+    s16 *spawnerCount;
+
+    if (gRandoGame == NULL || sRando.kasplatCount == 0) {
+        return NULL;
+    }
+    vanillaMap = inList(kVanillaKasplatMaps, sizeof kVanillaKasplatMaps, map);
+    for (i = 0; i < sRando.kasplatCount && adds < 32; i++) {
+        if (sRando.kasplats[i].map == map && !sRando.kasplats[i].vanilla) {
+            add[adds++] = &sRando.kasplats[i];
+        }
+    }
+    if (!vanillaMap && adds == 0) {
+        return NULL;
+    }
+    /* the source: fences, then the spawners (0x16 bytes and a u16 per path point each) */
+    memset(usedFences, 0, sizeof usedFences);
+    memset(usedSpawners, 0, sizeof usedSpawners);
+    if (data != NULL) {
+        const s16 *p = data;
+        fences = *p++;
+        fenceSrc = p;
+        for (j = 0; j < fences; j++) {
+            p = (const s16 *)((const u8 *)p + fenceSize(p, usedFences));
+        }
+        spawners = *p++;
+        spawnerSrc = (const u8 *)p;
+        for (j = 0; j < spawners; j++) {
+            usedSpawners[spawnerSrc[spawnerBytes + 0x13]] = 1;
+            spawnerBytes += 0x16 + spawnerSrc[spawnerBytes + 0x11] * 2;
+        }
+    }
+    out = malloc(((const u8 *)spawnerSrc - (const u8 *)fenceSrc) + spawnerBytes + 4 +
+                 adds * (2 + 8 * 6 + 2 + 4 + 0x16));
+    o = out;
+    *(s16 *)o = fences + (s16)adds;
+    o += 2;
+    if (fences > 0) {
+        u32 n = (u32)((spawnerSrc - 2) - (const u8 *)fenceSrc);
+        memcpy(o, fenceSrc, n);
+        o += n;
+    }
+    /* a fence per new kasplat: the bounds rectangle, its corners and the middles of its sides */
+    next = 1;
+    for (i = 0; i < adds; i++) {
+        const RandoKasplat *k = add[i];
+        const s16 corners[4][2] = { { k->xMin, k->zMin }, { k->xMax, k->zMin }, { k->xMax, k->zMax }, { k->xMin, k->zMax } };
+        s16 *f = (s16 *)o;
+        s32 c;
+        while (next < 255 && usedFences[next]) {
+            next++;
+        }
+        usedFences[next] = 1;
+        addFence[i] = (u8)next;
+        *f++ = 8;
+        for (c = 0; c < 4; c++) {
+            *f++ = corners[c][0];
+            *f++ = 0;
+            *f++ = corners[c][1];
+            *f++ = (s16)((corners[c][0] + corners[(c + 1) % 4][0]) / 2);
+            *f++ = 0;
+            *f++ = (s16)((corners[c][1] + corners[(c + 1) % 4][1]) / 2);
+        }
+        *f++ = 0;    /* no entry points */
+        *f++ = next; /* id */
+        *f++ = 1;    /* floor query mode */
+        o = (u8 *)f;
+    }
+    spawnerCount = (s16 *)o;
+    o += 2;
+    /* the spawners: a kasplat of the game's own stays where the seed has one (with its kong), or goes */
+    for (j = 0, i = 0; j < spawners; j++) {
+        const u8 *b = spawnerSrc + i;
+        u32 n = 0x16 + b[0x11] * 2;
+        s32 keep = 1;
+        u8 entry = b[0];
+        u32 k;
+        if (vanillaMap && isKasplat(entry)) {
+            keep = 0;
+            for (k = 0; k < sRando.kasplatCount; k++) {
+                const RandoKasplat *r = &sRando.kasplats[k];
+                if (r->map == map && r->vanilla && r->x == *(const s16 *)(b + 4) && r->y == *(const s16 *)(b + 6) &&
+                    r->z == *(const s16 *)(b + 8)) {
+                    keep = 1;
+                    entry = KASPLAT_ENTRY + r->kong;
+                    break;
+                }
+            }
+        }
+        if (keep) {
+            memcpy(o, b, n);
+            o[0] = entry;
+            o += n;
+            kept++;
+        }
+        i += n;
+    }
+    /* a spawner per new kasplat, as the patcher writes it */
+    next = 1;
+    for (i = 0; i < adds; i++) {
+        const RandoKasplat *k = add[i];
+        while (next < 255 && usedSpawners[next]) {
+            next++;
+        }
+        usedSpawners[next] = 1;
+        memset(o, 0, 0x16);
+        o[0x00] = KASPLAT_ENTRY + k->kong;
+        o[0x01] = 0x7A;
+        *(s16 *)(o + 0x04) = k->x;
+        *(s16 *)(o + 0x06) = k->y;
+        *(s16 *)(o + 0x08) = k->z;
+        o[0x0C] = 0x23; /* idle speed */
+        o[0x0D] = 0x3C; /* chase speed */
+        o[0x0E] = addFence[i];
+        o[0x0F] = k->scale;
+        o[0x10] = 1;    /* initial control state */
+        o[0x11] = 0;    /* no path */
+        o[0x12] = 2;    /* initial spawn state */
+        o[0x13] = (u8)next;
+        o[0x14] = 0x1E; /* respawn timer */
+        o += 0x16;
+        kept++;
+    }
+    *spawnerCount = kept;
+    PORT_TRACE(PORT_TRACE_MAP, "rando: map 0x%x spawners %d -> %d (%u kasplats added)", map, spawners, kept, adds);
+    return out;
+}
+
+void portRandoSpawnersDone(void *rewritten) {
+    free(rewritten);
+}
+
+/* the seed's Wrinkly text `index` (as src/global/9DD70 actorHintTextUpdate numbers them), NUL-terminated into out;
+ * 0 when the seed has no hints */
+s32 portRandoHint(s32 index, char *out, u32 size) {
+    const u8 *text;
+    u32 len;
+    if (gRandoGame == NULL || index < 0 || (u32)index >= sRando.hintCount || size == 0) {
+        return 0;
+    }
+    text = (const u8 *)(sRando.hints + sRando.hintCount * 2) + sRando.hints[index * 2];
+    len = sRando.hints[index * 2 + 1];
+    if (len >= size) {
+        len = size - 1;
+    }
+    memcpy(out, text, len);
+    out[len] = 0;
+    return 1;
 }
 
 const RandoLocation *portRandoLocations(u32 *count) {
@@ -896,7 +1287,7 @@ static void appendChecked(const RandoLocation *l, void *arg) {
 
 /* JSON for headless --rando-dump and the debug API: the derived inventory and the checked locations */
 EMSCRIPTEN_KEEPALIVE const char *port_rando_state(void) {
-    static char buf[8192];
+    static char buf[32768];
     char *o = buf, *end = buf + sizeof buf;
     const RandoInventory *v;
     if (gRandoGame == NULL) {
@@ -928,6 +1319,15 @@ EMSCRIPTEN_KEEPALIVE const char *port_rando_state(void) {
         o += snprintf(o, end - o, "],\"moveFields\":[");
         for (j = 0; j < 31; j++) {
             o += snprintf(o, end - o, "%s%d", j ? "," : "", f[j]);
+        }
+    }
+    o += snprintf(o, end - o, "],\"spawners\":[");
+    {
+        static s32 sp[256 * 5];
+        s32 n = spawnNodeRandoList(sp, 256), j;
+        for (j = 0; j < n && end - o > 64; j++) {
+            o += snprintf(o, end - o, "%s[%d,%d,%d,%d,%d]", j ? "," : "", sp[j * 5], sp[j * 5 + 1], sp[j * 5 + 2],
+                          sp[j * 5 + 3], sp[j * 5 + 4]);
         }
     }
     o += snprintf(o, end - o, "],\"objects\":[");

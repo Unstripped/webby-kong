@@ -3,6 +3,7 @@
 // interpreter can't place (a location kind or item it doesn't know).
 import { itemPacket, Items, KONG_ANY, Req, Types, type ItemPacket } from './enums';
 import type { Features } from './gate';
+import { KASPLATS } from './kasplats';
 import type { Lanky } from './lanky';
 import type { ProtoObject, ProtoValue } from './protobuf';
 
@@ -13,6 +14,19 @@ export const RANDO_MAX_SIZE = 0x10000;
 const CHUNK_GAME = 1;
 const CHUNK_START = 2;
 const CHUNK_LOCATIONS = 3;
+const CHUNK_EXITS = 4;
+const CHUNK_ENEMIES = 5;
+const CHUNK_KASPLATS = 6;
+const CHUNK_HINTS = 7;
+
+// the Wrinkly door hints past the 36 the seed writes (Helm lobby's): as the patcher has them (UpdateHints.PushHints,
+// hint_door_item off)
+const HINT_PLACEHOLDER = 'OOOOOOO.... I WILL NOT REVEAL MY PRECIOUS REWARD UNTIL @ SOMETHINGS. GO FIND SOME MORE.';
+const HINT_COUNT = 41; // the Wrinkly text file: the first-talk line, then 5 per lobby
+
+// RandoGame.enemyFlags (port/include/port/rando.h RANDO_ENEMY_*)
+const ENEMY_SPEEDS = 0x1;
+const ENEMY_SIZES = 0x2;
 
 export const Feature = {
   itemShuffle: 0x1,
@@ -52,6 +66,31 @@ export interface ProgressivePrices {
   upgrade: number[]; // by instrument upgrades held (0..2)
 }
 
+// the enemy rando's enemy at a map's spawner (placement_data.enemy_rando_data); speed: its chase speed (0: the
+// spawner's own)
+export interface CompiledEnemy {
+  map: number;
+  spawner: number;
+  enemy: number;
+  speed: number;
+}
+
+// a kasplat the kasplat rando places: its kong, at a spot of KASPLATS
+export interface CompiledKasplat {
+  name: string;
+  kong: number;
+  spot: readonly number[]; // KASPLATS[name]
+}
+
+// a loading zone of `container` that led to (fromMap, fromExit) leads to (toMap, toExit)
+export interface CompiledExit {
+  container: number;
+  fromMap: number;
+  fromExit: number;
+  toMap: number;
+  toExit: number;
+}
+
 export interface CompiledSeed {
   block: Uint8Array<ArrayBuffer>;
   fingerprint: string; // hex SHA-256 of block
@@ -61,6 +100,10 @@ export interface CompiledSeed {
   start: ItemPacket[];
   locations: CompiledLocation[];
   prices: ProgressivePrices;
+  exits: CompiledExit[];
+  enemies: CompiledEnemy[];
+  kasplats: CompiledKasplat[];
+  hints: string[]; // Wrinkly text by index (0: first talk, 1 + lobby * 5 + kong), uppercase ASCII
 }
 
 // vanilla item types whose locations the interpreter places (Types); shops, the Banana Fairy's gift and the kong
@@ -305,54 +348,139 @@ export async function compileSeed(lanky: Lanky, features: Features): Promise<Com
   let featureBits = 0;
   for (const [name, on] of Object.entries(features) as [keyof Features, boolean][]) if (on) featureBits |= Feature[name];
 
+  // ---- level order: the loading zones it sends elsewhere
+  const exits = features.levelOrder ? parseExits(fill) : [];
+  // ---- enemy rando: the enemy at each spawner, and how the patcher tunes them
+  const enemies = features.enemies ? parseEnemies(fill) : [];
+  // ---- kasplat rando: each kasplat's spot and kong
+  const kasplats = features.kasplats ? parseKasplats(fill) : [];
+  // ---- Wrinkly hints: the seed's texts
+  const hints = features.hints ? parseHints(fill) : [];
+  const enemyFlags =
+    (lanky.settings.enemy_speed_rando === true ? ENEMY_SPEEDS : 0) | (lanky.settings.randomize_enemy_sizes === true ? ENEMY_SIZES : 0);
+
   // ---- write
   const hash = parseHash(lanky.hash);
   const w = new Writer();
+  const chunks: [tag: number, count: number, body: () => void][] = [
+    [
+      CHUNK_GAME,
+      1,
+      () => {
+        w.u32(featureBits);
+        w.u8(startingKong);
+        w.u8(startingKongs);
+        w.u8(keysAtStart);
+        w.u8(enemyFlags);
+        for (const b of blockers) w.u16(b);
+        for (const t of troff) w.u16(t);
+        w.u32(shuffled);
+        for (const p of [...prices.progressive.slam, ...prices.progressive.belt, ...prices.progressive.upgrade]) w.u8(p);
+      },
+    ],
+    [CHUNK_START, start.length, () => start.forEach((p) => w.item(p))],
+    [
+      CHUNK_LOCATIONS,
+      locations.length,
+      () => {
+        for (const l of locations) {
+          w.s16(l.flag);
+          w.u8(l.kind);
+          w.u8(l.oldType);
+          w.u8(l.map);
+          w.u8(l.oldKong);
+          w.u16(l.objectId);
+          w.item(l.item);
+          w.u16(l.location);
+          w.u16(l.price);
+        }
+      },
+    ],
+  ];
+  if (exits.length > 0) {
+    chunks.push([
+      CHUNK_EXITS,
+      exits.length,
+      () => {
+        for (const e of exits) {
+          w.u8(e.container);
+          w.u8(e.fromMap);
+          w.u8(e.fromExit);
+          w.u8(e.toMap);
+          w.u8(e.toExit);
+          w.u8(0);
+          w.u8(0);
+          w.u8(0);
+        }
+      },
+    ]);
+  }
+  if (enemies.length > 0) {
+    chunks.push([
+      CHUNK_ENEMIES,
+      enemies.length,
+      () => {
+        for (const e of enemies) {
+          w.u8(e.map);
+          w.u8(e.spawner);
+          w.u8(e.enemy);
+          w.u8(e.speed);
+        }
+      },
+    ]);
+  }
+  if (kasplats.length > 0) {
+    chunks.push([
+      CHUNK_KASPLATS,
+      kasplats.length,
+      () => {
+        for (const k of kasplats) {
+          const [map, x, y, z, xmin, xmax, zmin, zmax, vanilla, scale] = k.spot;
+          w.u8(map!);
+          w.u8(k.kong);
+          w.u8(vanilla!);
+          w.u8(scale!);
+          for (const v of [x, y, z, xmin, xmax, zmin, zmax]) w.s16(v!);
+          w.u16(0);
+        }
+      },
+    ]);
+  }
+  if (hints.length > 0) {
+    const text = hints.map((h) => Array.from(h, (c) => c.charCodeAt(0)));
+    chunks.push([
+      CHUNK_HINTS,
+      hints.length,
+      () => {
+        let at = 0;
+        for (const t of text) {
+          w.u16(at);
+          w.u16(t.length);
+          at += t.length;
+        }
+        for (const t of text) t.forEach((c) => w.u8(c));
+      },
+    ]);
+  }
   w.u32(RANDO_MAGIC);
   w.u16(RANDO_FORMAT);
-  w.u16(3); // chunk count
+  w.u16(chunks.length);
   const sizeAt = w.pos;
   w.u32(0);
   for (let i = 0; i < 5; i++) w.u8(hash[i] ?? 0);
   w.u8(0);
   w.u8(0);
   w.u8(0);
-
-  const chunk = (tag: number, count: number, body: () => void) => {
+  for (const [tag, count, body] of chunks) {
     w.u16(tag);
     w.u16(count);
     const at = w.pos;
     w.u32(0);
-    const start = w.pos;
+    const begin = w.pos;
     body();
-    w.patchU32(at, w.pos - start);
+    w.patchU32(at, w.pos - begin);
     w.align();
-  };
-  chunk(CHUNK_GAME, 1, () => {
-    w.u32(featureBits);
-    w.u8(startingKong);
-    w.u8(startingKongs);
-    w.u8(keysAtStart);
-    w.u8(0);
-    for (const b of blockers) w.u16(b);
-    for (const t of troff) w.u16(t);
-    w.u32(shuffled);
-    for (const p of [...prices.progressive.slam, ...prices.progressive.belt, ...prices.progressive.upgrade]) w.u8(p);
-  });
-  chunk(CHUNK_START, start.length, () => start.forEach((p) => w.item(p)));
-  chunk(CHUNK_LOCATIONS, locations.length, () => {
-    for (const l of locations) {
-      w.s16(l.flag);
-      w.u8(l.kind);
-      w.u8(l.oldType);
-      w.u8(l.map);
-      w.u8(l.oldKong);
-      w.u16(l.objectId);
-      w.item(l.item);
-      w.u16(l.location);
-      w.u16(l.price);
-    }
-  });
+  }
   w.patchU32(sizeAt, w.pos);
   const block = w.bytes();
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', block));
@@ -365,7 +493,95 @@ export async function compileSeed(lanky: Lanky, features: Features): Promise<Com
     start,
     locations,
     prices: prices.progressive,
+    exits,
+    enemies,
+    kasplats,
+    hints,
   };
+}
+
+// hint_data.hint_set.hints: the Wrinkly texts in door order, uppercased as the patcher writes them (control bytes
+// 0x04..0x0D colour them); past the seed's 36 the Helm lobby's placeholder
+function parseHints(fill: ProtoObject): string[] {
+  const texts = list(obj(obj(fill.hint_data).hint_set).hints).map((h) => {
+    const t = obj(h).hint_text;
+    return typeof t === 'string' ? t : '';
+  });
+  const hints: string[] = [];
+  for (let i = 0; i < HINT_COUNT; i++) {
+    const text = i < 36 ? texts[i] || 'error: missing hint' : HINT_PLACEHOLDER;
+    if (/[^\x01-\x7e]/.test(text)) throw new CompileError(`Wrinkly hint ${i} has characters the game has no glyph for`);
+    hints.push(text.replace(/[a-z]/g, (c) => c.toUpperCase()));
+  }
+  return hints;
+}
+
+// shuffle_data.shuffled_kasplat_map: kasplat spot name -> kong (proto3 JSON leaves out DK's 0)
+function parseKasplats(fill: ProtoObject): CompiledKasplat[] {
+  const kasplats: CompiledKasplat[] = [];
+  for (const [name, kong] of Object.entries(obj(obj(fill.shuffle_data).shuffled_kasplat_map))) {
+    const spot = KASPLATS[name];
+    const k = num(kong);
+    if (!spot) throw new CompileError(`a kasplat at ${name}, a spot webby-kong doesn't know`);
+    if (k < 0 || k > 4) throw new CompileError(`the kasplat at ${name} is kong ${k}`);
+    kasplats.push({ name, kong: k, spot });
+  }
+  return kasplats.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+// placement_data.enemy_rando_data: map id -> {entries: [{enemy, speeds: [chase speed], spawner_id, location}]}
+// (proto3 JSON leaves out zeros: enemy 0 is the blue beaver); sorted by (map, spawner) for the C side's search
+function parseEnemies(fill: ProtoObject): CompiledEnemy[] {
+  const enemies: CompiledEnemy[] = [];
+  for (const [mapKey, value] of Object.entries(obj(obj(fill.placement_data).enemy_rando_data))) {
+    const map = Number(mapKey);
+    if (!Number.isInteger(map) || map < 0 || map > 0xff) throw new CompileError(`the enemy rando names map ${mapKey}`);
+    for (const entry of list(obj(value).entries).map(obj)) {
+      const enemy = num(entry.enemy);
+      const spawner = num(entry.spawner_id);
+      const speed = num(list(entry.speeds)[0]);
+      if (enemy < 0 || enemy > 0xff || spawner < 0 || spawner > 0xff || speed < 0 || speed > 0xff) {
+        throw new CompileError(`the enemy rando's spawner ${spawner} in map ${map}`);
+      }
+      enemies.push({ map, spawner, enemy, speed });
+    }
+  }
+  return enemies.sort((a, b) => a.map - b.map || a.spawner - b.spawner);
+}
+
+// shuffle_data.exit_instructions: per container map, a JSON string of its loading zones and where they lead now
+// (Spoiler.UpdateExits: {"container_map": M, "zones": [{vanilla_map, vanilla_exit, new_map, new_exit}, ...]})
+function parseExits(fill: ProtoObject): CompiledExit[] {
+  const exits: CompiledExit[] = [];
+  const byte = (v: unknown, what: string): number => {
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 0xff) throw new CompileError(`the level order names ${what} ${String(v)}`);
+    return v;
+  };
+  for (const text of list(obj(fill.shuffle_data).exit_instructions)) {
+    if (typeof text !== 'string') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new CompileError('the seed\'s level order is unreadable');
+    }
+    if (!parsed || typeof parsed !== 'object' || !('container_map' in parsed) || !('zones' in parsed)) continue;
+    const container = byte(parsed.container_map, 'map');
+    if (!Array.isArray(parsed.zones)) continue;
+    for (const z of parsed.zones as unknown[]) {
+      if (!z || typeof z !== 'object') continue;
+      const get = (k: string): unknown => (k in z ? Reflect.get(z, k) : 0);
+      const e: CompiledExit = {
+        container,
+        fromMap: byte(get('vanilla_map'), 'map'),
+        fromExit: byte(get('vanilla_exit'), 'exit'),
+        toMap: byte(get('new_map'), 'map'),
+        toExit: byte(get('new_exit'), 'exit'),
+      };
+      if (e.fromMap !== e.toMap || e.fromExit !== e.toExit) exits.push(e);
+    }
+  }
+  return exits;
 }
 
 // "[3, 2, 6, 5, 4]" -> [3, 2, 6, 5, 4]

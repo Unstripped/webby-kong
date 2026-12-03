@@ -33,7 +33,45 @@ enum {
     RANDO_CHUNK_GAME = 1,      /* one RandoGame */
     RANDO_CHUNK_START = 2,     /* RandoItem[]: given on a new file */
     RANDO_CHUNK_LOCATIONS = 3, /* RandoLocation[] */
+    RANDO_CHUNK_EXITS = 4,     /* RandoExit[]: loading zones the level order sends elsewhere */
+    RANDO_CHUNK_ENEMIES = 5,   /* RandoEnemy[], sorted by (map, spawner): the enemy rando's enemies */
+    RANDO_CHUNK_KASPLATS = 6,  /* RandoKasplat[]: every kasplat the kasplat rando places */
+    RANDO_CHUNK_HINTS = 7,     /* count x {u16 offset, u16 length}, then the texts: the Wrinkly hints by text index */
 };
+
+/* A kasplat: its kong, at a spot of the randomizer's KasplatLocationList (one of the game's own kasplats' when
+ * vanilla, else a new spawner patrolling the bounds rectangle) */
+typedef struct {
+    u8 map;
+    u8 kong;
+    u8 vanilla;
+    u8 scale; /* setup scale, 0x32 = 1 */
+    s16 x, y, z;
+    s16 xMin, xMax, zMin, zMax;
+    u16 pad;
+} RandoKasplat;
+
+/* The enemy at spawner `spawner` (SpawnNode.id) of `map`: the randomizer's Enemies value (a spawn entry index) */
+typedef struct {
+    u8 map;
+    u8 spawner;
+    u8 enemy;
+    u8 speed; /* chase speed (with RANDO_ENEMY_SPEEDS) */
+} RandoEnemy;
+
+/* RandoGame.enemyFlags */
+#define RANDO_ENEMY_SPEEDS 0x1 /* enemy_speed_rando */
+#define RANDO_ENEMY_SIZES 0x2  /* randomize_enemy_sizes */
+
+/* A loading zone of `container` that leads to (fromMap, fromExit) leads to (toMap, toExit) instead */
+typedef struct {
+    u8 container;
+    u8 fromMap;
+    u8 fromExit;
+    u8 toMap;
+    u8 toExit;
+    u8 pad[3];
+} RandoExit;
 
 /* RandoGame.features */
 #define RANDO_F_ITEMS 0x1u        /* item shuffle */
@@ -51,7 +89,7 @@ typedef struct {
     u8 startingKong;  /* 0..4 */
     u8 startingKongs; /* bit per kong owned on a new file */
     u8 keysAtStart;   /* bit per key (level 0..7) owned and turned in on a new file */
-    u8 pad;
+    u8 enemyFlags;    /* RANDO_ENEMY_* */
     u16 blockers[8];  /* B. Locker GB counts per lobby (gWorldGoldenBananaGoals) */
     u16 troff[8];     /* Troff 'n' Scoff CB counts per level (gWorldBananaDeliveryGoals) */
     u32 shuffled;     /* RANDO_SHUF_*: vanilla item types whose locations the seed moved items between */

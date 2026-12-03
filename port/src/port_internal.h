@@ -104,6 +104,7 @@ const char *port_level_progress(void); /* progress.c */
 const char *port_save_summary(void); /* progress.c */
 const char *port_rando_state(void); /* rando.c */
 extern u16 gPortHeadlessButtons;
+extern s8 gPortHeadlessStickX, gPortHeadlessStickY;
 extern int gPortAssetStrict;
 extern int gPortAssetTrace;
 extern int gPortCurrentOverlay;
