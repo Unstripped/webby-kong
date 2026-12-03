@@ -18,6 +18,7 @@
 import { batch, effect, signal } from '@preact/signals';
 import { callNumber, callString, callVoid, requireModule } from '../port';
 import * as quicksave from '../quicksave';
+import * as rando from '../rando/play';
 import { crash } from '../report';
 import * as saves from '../saves';
 import type { ResumePoint } from '../saves';
@@ -96,6 +97,11 @@ export async function importSave(file: File): Promise<void> {
     return;
   }
   if (exiting) return; // Exit to dashboard started while the file was read
+  const problem = rando.importProblem(bytes);
+  if (problem) {
+    note(problem);
+    return;
+  }
   const kept = saves.status().server === 'ok' && saves.currentSave() !== null;
   if (
     !confirm(

@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: webby-kong port <port@webby-kong.invalid>
+Date: Thu, 3 Dec 2026 01:57:51 -0700
+Subject: [PATCH] port: randomizer colored bananas and coins
+
+
+diff --git a/src/global/3C10_map_transition.c b/src/global/3C10_map_transition.c
+index bc4c33c..be0a9c0 100644
+--- a/src/global/3C10_map_transition.c
++++ b/src/global/3C10_map_transition.c
+@@ -11,6 +11,7 @@
+ #include "proto/global/36880_model_slot.h"
+ #include "proto/global/3C10_map_transition.h"
+ #include "proto/global/5E2F0_light.h"
++#include "proto/global/6AD90_collision.h"
+ #include "proto/global/7130_sfx.h"
+ #include "proto/global/8D3E0_actor_list.h"
+ #include "proto/global/AA960_pickup_drops.h"
+@@ -955,6 +956,90 @@ s32 mapRandoObjects(s32 *out, s32 max) {
+     return n;
+ }
+ 
++extern s16 gHubCountedModelCounts[];
++
++/* the colored bananas and banana coins of each level (the setups' counted objects, src/global/36880_model_slot.c
++ * modelTypeCountsInit; headless --rando-dump) */
++void mapRandoLevelCounts(s32 out[8]) {
++    s32 i;
++
++    for (i = 0; i < 8; i++) {
++        out[i] = gHubCountedModelCounts[i];
++    }
++}
++
++/* the counted objects of `map`'s setup (headless --rando-dump): colored bananas, banana coins, its level and its
++ * balloons */
++void mapRandoSetupCounts(s32 map, s32 out[4]) {
++    void *asset = assetLoad(9, map, 1, 1);
++    u8 *entries;
++    u8 *subtables;
++    ModelAssetEntry *entry;
++    s32 count;
++    s32 j;
++
++    out[0] = out[1] = out[3] = 0;
++    out[2] = mapGetHubWorldIndex(map, 1);
++    if (asset == NULL) {
++        return;
++    }
++    modelAssetGetSubtables(asset, &entries, &subtables);
++    count = *(s32 *)entries;
++    entry = (ModelAssetEntry *)(entries + 4);
++    for (j = 0; j < count; j++, entry++) {
++        if (modelTypeIsCounted(entry->modelType)) {
++            switch (entry->modelType) {
++            case 0x1C:
++            case 0x1D:
++            case 0x23:
++            case 0x24:
++            case 0x27:
++                out[1]++;
++                break;
++            default:
++                out[0]++;
++                break;
++            }
++        }
++    }
++    {
++        u8 *cs = entries + 4 + count * 0x30;
++        u8 *actors = cs + 4 + *(s32 *)cs * 0x24;
++        s32 n = *(s32 *)actors;
++
++        for (j = 0; j < n; j++) {
++            s16 type = *(s16 *)(actors + 4 + j * 0x38 + 0x32) + 0x10;
++
++            out[3] += type == 91 || (type >= 111 && type <= 114);
++        }
++    }
++    assetSetImmediateFree();
++    assetFreeBuffer(asset, 0, 7);
++}
++
++/* the current map's colored bananas and banana coins (headless --rando-dump, the CB and coin rando's tests): per object
++ * its model type and position; returns the count */
++s32 mapRandoCollectables(s32 *out, s32 max) {
++    static const s16 kTypes[] = { 0xD, 0xA, 0x1E, 0x16, 0x1F, 0x2B, 0x208, 0x205, 0x207, 0x206, 0x1D, 0x24, 0x23, 0x1C, 0x27 };
++    s32 i;
++    s32 j;
++    s32 n = 0;
++
++    for (i = 0; i < gModelSlotCount && n < max; i++) {
++        for (j = 0; j < (s32)(sizeof(kTypes) / sizeof(kTypes[0])); j++) {
++            if (gModelSlots[i].modelType == kTypes[j]) {
++                out[n * 4 + 0] = gModelSlots[i].modelType;
++                out[n * 4 + 1] = (s32)gModelSlots[i].x;
++                out[n * 4 + 2] = (s32)gModelSlots[i].y;
++                out[n * 4 + 3] = (s32)gModelSlots[i].z;
++                n++;
++                break;
++            }
++        }
++    }
++    return n;
++}
++
+ /* headless --rando-poke (tests): what the game does for the seed location of `flag` without playing to it. spawn: the
+  * location's vanilla reward actor appears at the player (as a barrel, boss, arena, kasplat or dirt patch spawns it);
+  * else the flag is set (as the medal, company coin and cutscene rewards do). */
+diff --git a/src/global/6AD90_collision.c b/src/global/6AD90_collision.c
+index 86ea623..e9ec761 100644
+--- a/src/global/6AD90_collision.c
++++ b/src/global/6AD90_collision.c
+@@ -2085,6 +2085,7 @@ void *assetLoad(s32 table, s32 index, u8 sync, u8 noCache) { // index: asset ind
+     } else {
+         allocSize = size;
+     }
++    allocSize = portRandoAssetSize(table, index, allocSize); /* PORT: room for a seed's rewrite (port/src/rando.c) */
+     if (sAssetLoadPool == 0) {
+         buffer = heapAlloc(allocSize);
+     } else {

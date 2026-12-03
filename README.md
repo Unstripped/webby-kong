@@ -42,6 +42,8 @@ start. Releases are source plus a Docker image (`ghcr.io/unstripped/webby-kong`)
   attach the renderer's view of it), your save and exact location. Crashes open the same report.
 - F5 / F9 quicksave and quickload.
 - A headless node build with scripted input for regression runs.
+- [DK64-Randomizer](https://dk64randomizer.com) seeds: drop a `.lanky` file with the ROM to play it, on a save
+  game of its own ([docs/randomizer.md](docs/randomizer.md) lists what is played).
 
 ## Quick start
 
@@ -213,6 +215,7 @@ for that page load):
 - [docs/testing.md](docs/testing.md) — CI checks and headless regression scenarios.
 - [docs/debugging.md](docs/debugging.md) — runtime counters, debug panel, quicksave, logpoints.
 - [docs/architecture.md](docs/architecture.md) — build pipeline, port runtime and notes on the port.
+- [docs/randomizer.md](docs/randomizer.md) — randomizer seeds: what is played, presets, differences.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — branches, commit messages, patches, releasing.
 
 ## Releases

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: webby-kong port <port@webby-kong.invalid>
+Date: Thu, 3 Dec 2026 02:03:37 -0700
+Subject: [PATCH] port: randomizer boss locations
+
+
+diff --git a/src/boss/3840_script.c b/src/boss/3840_script.c
+index 0f6474e..c235ac1 100644
+--- a/src/boss/3840_script.c
++++ b/src/boss/3840_script.c
+@@ -356,9 +356,16 @@ void bossClearMinigame(void) {
+ 
+ extern void *gPuffSprites[];
+ 
++extern s16 gWorldClearedFlags[];
++extern s32 gCurrentMap;
++
+ void bossSpawnParticleRing(u16 flag, s16 x, s16 y, s16 z, s16 yaw, u8 initialState) {
+     s16 i;
+ 
++    /* PORT: with a seed's boss shuffle the key is the level's whose portal leads here, not this boss's own */
++    if (gRandoGame != NULL && (gRandoGame->features & RANDO_F_BOSSES) && mapGetHubWorldIndex(gCurrentMap, 0) < 7) {
++        flag = gWorldClearedFlags[mapGetHubWorldIndex(gCurrentMap, 0)];
++    }
+     sfxAllocateChannel(0x36, 1.0f);
+     if (flagGet(flag, 0) != 0) {
+         bossClearMinigame();
+diff --git a/src/global/3C10_map_transition.c b/src/global/3C10_map_transition.c
+index be0a9c0..6da2432 100644
+--- a/src/global/3C10_map_transition.c
++++ b/src/global/3C10_map_transition.c
+@@ -796,6 +796,15 @@ void mapRandoApplyGoals(void) {
+         gWorldGoldenBananaGoals[i] = gRandoGame->blockers[i];
+         gWorldBananaDeliveryGoals[i] = gRandoGame->troff[i];
+     }
++    /* the level bosses: each portal's boss and kong; a boss's map belongs to the level whose portal leads there, so
++     * its key, its exit and the rest of what the game asks of the level follow */
++    for (i = 0; i < 7; i++) {
++        gWorldBossMaps[i] = gRandoGame->bossMaps[i];
++        gWorldRequiredKongs[i] = gRandoGame->bossKongs[i];
++        if (gRandoGame->features & RANDO_F_BOSSES) {
++            gMapHubWorldIndex[gRandoGame->bossMaps[i]] = i;
++        }
++    }
+ }
+ 
+ static s32 mapRandoMovesShuffled(void) {

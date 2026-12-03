@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: webby-kong port <port@webby-kong.invalid>
+Date: Wed, 2 Dec 2026 23:31:20 -0700
+Subject: [PATCH] port: randomizer seeds
+
+
+diff --git a/src/global/104F0_eeprom.c b/src/global/104F0_eeprom.c
+index 27eb77f..e16635a 100644
+--- a/src/global/104F0_eeprom.c
++++ b/src/global/104F0_eeprom.c
+@@ -451,6 +451,7 @@ int save;
+     dst += sector * size;
+     gEepromCurrentSlot = slotId;
+     bzero(dst, size);
++    portRandoEepromClearSlot(sEepromSlotBuffer, slotId); /* PORT: the file's seed counters (port/src/rando.c) */
+     eepromSetField(0xC, 0, 0, slot, 1);
+     eepromSetField(0xF, 0, 0, slot, slotId);
+     if (save != 0) {
+@@ -626,6 +627,8 @@ void eepromValidateSaveSlots(void) {
+         sLanguageIndex = 0;
+         eepromSetField(0x1F, 0, 0, 0, sLanguageIndex);
+     }
++    /* PORT: a seed's save is marked with the seed (port/src/rando.c); its area starts past the signature */
++    portRandoEepromBind(sEepromSlotBuffer, ((EEPROM_GLOBAL_BIT_OFFSET + 0x207) & ~7) / 8 + strlen(gSaveSignature) + 1);
+     if (failed != 0) {
+         eepromDispatchCommand(1);
+     }
+@@ -729,6 +732,9 @@ void eepromSaveRecords(s32 recordsOnly) {
+         offset = sector << 3;
+         ((u32 *)workingData)[b] = eepromCalculateCrc32(a + workingData, 0x3C);
+         bzero(strlen(gSaveSignature) - (0x800 - (EEPROM_GLOBAL_BIT_OFFSET / 8)) + workingData + 0x840, (0x800 - (EEPROM_GLOBAL_BIT_OFFSET / 8)) - strlen(gSaveSignature) - 0x40);
++        /* PORT: a seed's save area at the end of the image is not the game's to clear (port/src/rando.c) */
++        memcpy(workingData + portRandoEepromTailStart(), sEepromSlotBuffer + portRandoEepromTailStart(),
++               0x800 - portRandoEepromTailStart());
+         osWritebackDCacheAll();
+         memcpy(&((u64 *)sEepromImage)[sector], &((u64 *)workingData)[sector], 0x800 - offset);
+         while (*contReadPending != 0) {
+@@ -836,12 +842,15 @@ void eepromLoadPlayerData(u8 slot, s32 fromCopy) {
+             entry->coloredBananas[k] = eepromGetField(1, i, k, slot);
+             gLevelCollectibleCounts[k] += entry->bananasDelivered[k] = eepromGetField(2, i, k, slot);
+             entry->goldenBananas[k] = eepromGetField(3, i, k, slot);
++            /* PORT: a seed's file can hold more than 7 per kong and world: the rest is in the seed area */
++            entry->goldenBananas[k] |= portRandoGbHigh(sEepromSlotBuffer, slot, i, k) << 3;
+         }
+     }
+     if (fromCopy != 0) {
+         eepromRefillHalfConsumables();
+     }
+     gPlayerCharacterId[0] = 0;
++    portRandoInventoryDirty(); /* PORT: another file's location flags */
+ }
+ 
+ void eepromRequestSaveRecords(void) {
+@@ -881,6 +890,7 @@ void eepromSavePlayerData(void) {
+                     eepromSetField(1, i, k, gEepromCurrentSlot, entry->coloredBananas[k]);
+                     eepromSetField(2, i, k, gEepromCurrentSlot, entry->bananasDelivered[k]);
+                     eepromSetField(3, i, k, gEepromCurrentSlot, entry->goldenBananas[k]);
++                    portRandoSetGbHigh(sEepromSlotBuffer, gEepromCurrentSlot, i, k, entry->goldenBananas[k] >> 3); /* PORT */
+                 }
+             }
+             eepromDispatchCommand(1);
+diff --git a/src/global/117190_menu_transition.c b/src/global/117190_menu_transition.c
+index 7588374..037e014 100644
+--- a/src/global/117190_menu_transition.c
++++ b/src/global/117190_menu_transition.c
+@@ -858,14 +858,23 @@ extern u8 gEepromCurrentSlot;
+ void menuStartGameFromSave(s8 saveSlot) {
+     s32 map;
+     s32 exit;
++    s32 isNewSeedFile;
+ 
+     gPauseTimeTotal = osGetTime();
+     gMenuBonusTimer.active = 0;
+     playerResetSpawnGlobals();
+     flagsClearAllBank2();
++    /* PORT: a seed's file that has never been saved starts with the seed's new-file state (3C10.c) */
++    isNewSeedFile = gRandoGame != NULL && eepromGetField(0xD, 0, 0, saveSlot) == 0;
+     eepromLoadPlayerData(saveSlot, 1);
+     gPlayerCharacterId[0] = 0;
+-    if ((eepromGetField(0xD, 0, 0, gEepromCurrentSlot) != 0) || (gSkipCutscenes != 0)) {
++    mapRandoApplyGoals();
++    if (isNewSeedFile) {
++        mapRandoNewFile();
++    } else if (gRandoGame != NULL) {
++        gPlayerCharacterId[0] = gRandoGame->startingKong;
++    }
++    if ((gRandoGame != NULL) || (eepromGetField(0xD, 0, 0, gEepromCurrentSlot) != 0) || (gSkipCutscenes != 0)) {
+         if (flagGet(0x186, 0) != 0) {
+             map = 0x22;
+             exit = 0;
+@@ -885,11 +894,18 @@ void menuStartGameFromSave(s8 saveSlot) {
+ 
+ /* port quicksave: start the save in gPortResume.slot straight at the captured map/exit/position */
+ void menuStartGameAtResume(void) {
++    s32 isNewSeedFile;
++
+     gPauseTimeTotal = osGetTime();
+     gMenuBonusTimer.active = 0;
+     playerResetSpawnGlobals();
+     flagsClearAllBank2();
++    isNewSeedFile = gRandoGame != NULL && eepromGetField(0xD, 0, 0, gPortResume.slot) == 0;
+     eepromLoadPlayerData(gPortResume.slot, 1);
++    mapRandoApplyGoals(); /* PORT: a seed's counts, and a never-saved file's new-file state */
++    if (isNewSeedFile) {
++        mapRandoNewFile();
++    }
+     gPlayerCharacterId[0] = gPortResume.kong;
+     controllerSetActiveMask(1);
+     /* mapLoadSavedSlotSpawn applies x/y/z/yaw until the transition's mapRequestTransition loads the map */
+diff --git a/src/global/135D30_flags.c b/src/global/135D30_flags.c
+index b14e15b..37d07a8 100644
+--- a/src/global/135D30_flags.c
++++ b/src/global/135D30_flags.c
+@@ -176,6 +176,7 @@ void flagSet(s16 flag, u8 val, u8 bank) {
+     u8 *base;
+     s16 idx;
+     s32 pad;
++    s32 was;
+ 
+     if (flag == -1) {
+         return;
+@@ -190,6 +191,7 @@ void flagSet(s16 flag, u8 val, u8 bank) {
+         break;
+     }
+     idx = flag >> 3;
++    was = (base[idx] >> (s16)(flag - idx * 8)) & 1;
+     if (val) {
+         base[idx] |= 1 << (s16)(flag - idx * 8);
+     } else {
+@@ -198,6 +200,10 @@ void flagSet(s16 flag, u8 val, u8 bank) {
+     if (val != 0 && bank == 0) {
+         flagUpdateRangeCompletion(flag);
+     }
++    /* PORT: a seed's location is checked when its flag goes from 0 to 1 (port/src/rando.c) */
++    if (bank == 0 && gRandoGame != NULL) {
++        portRandoFlagSet(flag, was, val != 0);
++    }
+ }
+ 
+ void flagTempsPruneUnloadedMaps(void) {
+diff --git a/src/global/3C10_map_transition.c b/src/global/3C10_map_transition.c
+index b1dedd0..ab350c4 100644
+--- a/src/global/3C10_map_transition.c
++++ b/src/global/3C10_map_transition.c
+@@ -781,6 +781,83 @@ s32 mapCaptureSaveSummary(PortSaveSummary *out, const char **reason) {
+     return 1;
+ }
+ 
++/* ---- PORT: DK64-Randomizer seeds (port/src/rando.c) ---- */
++
++/* the seed's B. Locker golden banana and Troff 'n' Scoff banana counts */
++void mapRandoApplyGoals(void) {
++    s32 i;
++
++    if (gRandoGame == NULL) {
++        return;
++    }
++    for (i = 0; i < 8; i++) {
++        gWorldGoldenBananaGoals[i] = gRandoGame->blockers[i];
++        gWorldBananaDeliveryGoals[i] = gRandoGame->troff[i];
++    }
++}
++
++/* the moves of `inv` as the vanilla inventory holds them: flags for the training moves, camera and shockwave
++ * (0x179 holds both), the move fields of every kong row */
++void mapRandoApplyMoves(const RandoInventory *inv) {
++    static const s16 kFlagMoveFlags[6] = { 0x182, 0x184, 0x185, 0x183, 0x179, 0x179 }; /* RANDO_FLAGMOVE_* */
++    KongInventory *row;
++    s32 k;
++    s32 m;
++    s32 bits;
++
++    for (m = 0; m < 6; m++) {
++        if (inv->flagMoves & (1 << m)) {
++            flagSet(kFlagMoveFlags[m], 1, 0);
++        }
++    }
++    for (k = 0; k < 5; k++) {
++        row = &gPlayerInventoryTable[0].kong[k];
++        /* the vanilla field counts specials bought in order; the gate lets only 1, 1-2 or 1-3 through */
++        bits = inv->special[k];
++        row->moveLevel = bits == 7 ? 3 : bits == 3 ? 2 : bits == 1 ? 1 : 0;
++        row->slamLevel = inv->slam > 3 ? 3 : inv->slam;
++        row->weaponFlags = ((inv->guns >> k) & 1) | (inv->homing ? 2 : 0) | (inv->sniper ? 4 : 0);
++        row->ammoBeltLevel = inv->belt > 2 ? 2 : inv->belt;
++        row->instrumentFlags = ((inv->instruments >> k) & 1) | (((1 << (inv->upgrades > 3 ? 3 : inv->upgrades)) - 1) << 1);
++    }
++}
++
++/* A new file of a seed: what base-hack's new file has (its always-on fast start: training done, Japes open, the
++ * escape cutscene seen, start in DK Isles), the flags of locations that hold nothing, then the seed's starting
++ * items and kong. */
++void mapRandoNewFile(void) {
++    static const s16 kFlags[] = {
++        0x167, 0x188, 0x311, 0x175, 0x176, 0x6D, 0x00, 0x17E, 0x18C, 0x164, /* base-hack's file init flags */
++        0x1BB, 0x186, 0x17F, 0x180, /* fast start: Japes open, escape cutscene, training barrels, first slam */
++    };
++    const RandoLocation *locs;
++    const RandoInventory *inv;
++    u32 count;
++    u32 i;
++    s32 k;
++
++    for (i = 0; i < sizeof(kFlags) / sizeof(kFlags[0]); i++) {
++        flagSet(kFlags[i], 1, 0);
++    }
++    locs = portRandoLocations(&count);
++    for (i = 0; i < count; i++) {
++        if (locs[i].item.type == RANDO_ITEM_NONE) {
++            flagSet(locs[i].flag, 1, 0);
++        }
++    }
++    portRandoInventoryDirty();
++    inv = portRandoInventory();
++    for (k = 0; k < 5; k++) {
++        if (inv->kongs & (1 << k)) {
++            flagSet(gKongUnlockFlags[k], 1, 0);
++        }
++    }
++    mapRandoApplyMoves(inv);
++    /* a melon per instrument step, as Candy's sales give them */
++    gPlayerInventoryTable[0].melons = 1 + ((inv->instruments != 0 || inv->upgrades >= 1) ? 1 : 0) + (inv->upgrades >= 2 ? 1 : 0);
++    gPlayerCharacterId[0] = gRandoGame->startingKong;
++}
++
+ void mapTransitionToPreviousOrExit(void) {
+     s32 targetMap;
+     s32 exitIndex;

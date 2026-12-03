@@ -204,8 +204,9 @@ EM_JS(int, port_node_load_rom, (const char *path), {
 
 typedef struct {
     u32 frame;
-    int press;
+    int press; /* 1 press, 0 release, 2 stick */
     u16 button;
+    s8 stickX, stickY;
 } InputEvent;
 
 static InputEvent sEvents[256];
@@ -269,10 +270,17 @@ static void loadInputFile(const char *path) {
     while (fgets(line, sizeof line, f) != NULL) {
         unsigned frame;
         char verb[16], btn[16];
+        int sx, sy;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
-        if (sscanf(line, "frame %u %15s %15s", &frame, verb, btn) == 3 && sEventCount < 256) {
+        if (sscanf(line, "frame %u stick %d %d", &frame, &sx, &sy) == 3 && sEventCount < 256) {
+            sEvents[sEventCount].frame = frame;
+            sEvents[sEventCount].press = 2;
+            sEvents[sEventCount].stickX = (s8)(sx < -80 ? -80 : sx > 80 ? 80 : sx);
+            sEvents[sEventCount].stickY = (s8)(sy < -80 ? -80 : sy > 80 ? 80 : sy);
+            sEventCount++;
+        } else if (sscanf(line, "frame %u %15s %15s", &frame, verb, btn) == 3 && sEventCount < 256) {
             sEvents[sEventCount].frame = frame;
             sEvents[sEventCount].press = strcmp(verb, "press") == 0;
             sEvents[sEventCount].button = buttonByName(btn);
@@ -286,11 +294,18 @@ int main(int argc, char **argv) {
     const char *rom = NULL, *input = NULL;
     u32 frames = 600, i;
     int a, e;
+    int rs, rk, rm, re, rp, ryaw;
+    float rx, ry, rz;
     u8 *qsBuf = NULL;
     u32 qsAt = 0, qsLoadAt = 0;
     int qsLoaded = 0;
     const char *resume = NULL;
-    int progress = 0;
+    u32 resumeAgainAt = 0;
+    int resumeAgainSlot = -1;
+    int progress = 0, randoDump = 0;
+    const char *rando = NULL;
+    u32 pokeAt = 0, coinsAt = 0, warpAt = 0;
+    int pokeFlag = -1, pokeSpawn = 0, coins = 0, warpMap = 0, warpExit = 0;
     for (a = 1; a < argc; a++) {
         if (strcmp(argv[a], "--rom") == 0 && a + 1 < argc) {
             rom = argv[++a];
@@ -311,6 +326,13 @@ int main(int argc, char **argv) {
             qsLoadAt = (u32)strtoul(argv[++a], NULL, 0);
         } else if (strcmp(argv[a], "--resume") == 0 && a + 1 < argc) {
             resume = argv[++a];
+        } else if (strcmp(argv[a], "--resume-again") == 0 && a + 1 < argc) {
+            /* frame: the --resume point once more, the file reloaded from the saved EEPROM (save/load tests) */
+            char *end;
+            resumeAgainAt = (u32)strtoul(argv[++a], &end, 0);
+            if (*end == ':') {
+                resumeAgainSlot = atoi(end + 1); /* F:slot: another file */
+            }
         } else if (strcmp(argv[a], "--drawdist") == 0 && a + 1 < argc) {
             setDrawDistance(atof(argv[++a]));
         } else if (strcmp(argv[a], "--audio-rate") == 0 && a + 1 < argc) {
@@ -323,12 +345,37 @@ int main(int argc, char **argv) {
             portGfxFbHashLog(1);
         } else if (strcmp(argv[a], "--progress") == 0) {
             progress = 1;
+        } else if (strcmp(argv[a], "--rando") == 0 && a + 1 < argc) {
+            rando = argv[++a];
+        } else if (strcmp(argv[a], "--rando-dump") == 0) {
+            randoDump = 1;
+        } else if (strcmp(argv[a], "--rando-poke") == 0 && a + 1 < argc) {
+            /* frame:flag[:spawn]: the seed location's reward at that frame (mapRandoDebugReward) */
+            if (sscanf(argv[++a], "%u:%i:%d", &pokeAt, &pokeFlag, &pokeSpawn) < 2) {
+                portAbort("PORT: bad --rando-poke %s", argv[a]);
+            }
+        } else if (strcmp(argv[a], "--rando-coins") == 0 && a + 1 < argc) {
+            /* frame:n: n more coins for every kong at that frame (shop tests) */
+            if (sscanf(argv[++a], "%u:%d", &coinsAt, &coins) != 2) {
+                portAbort("PORT: bad --rando-coins %s", argv[a]);
+            }
+        } else if (strcmp(argv[a], "--rando-warp") == 0 && a + 1 < argc) {
+            /* frame:map:exit: a map transition at that frame, as a door takes (shops tell the level from the map
+             * they are entered from) */
+            if (sscanf(argv[++a], "%u:%i:%i", &warpAt, &warpMap, &warpExit) != 3) {
+                portAbort("PORT: bad --rando-warp %s", argv[a]);
+            }
         }
     }
     if (rom == NULL || !port_node_load_rom(rom)) {
         printf("usage: dk64_headless --rom <dk64-us.z64> [--frames N] [--input file] [--lax] [--trace mask] "
-               "[--qs-save F --qs-load G] [--resume slot,kong,map,exit,hasPos,x,y,z,yaw] [--drawdist K] "
-               "[--audio-rate 22050|44100] [--hrtf 0|1] [--disco-chunky 0|1] [--fb-hash] [--progress]\n");
+               "[--qs-save F --qs-load G] [--resume slot,kong,map,exit,hasPos,x,y,z,yaw [--resume-again F[:slot]]] [--drawdist K] "
+               "[--audio-rate 22050|44100] [--hrtf 0|1] [--disco-chunky 0|1] [--fb-hash] [--progress] "
+               "[--rando seed.bin [--rando-dump] [--rando-poke frame:flag[:spawn]] [--rando-coins frame:n] [--rando-warp frame:map:exit]]\n");
+        return 2;
+    }
+    if (rando != NULL && !portRandoLoadFile(rando)) {
+        printf("PORT: --rando %s is not a seed block (tools/rando.mjs compiles one)\n", rando);
         return 2;
     }
     if (input != NULL) {
@@ -336,8 +383,6 @@ int main(int argc, char **argv) {
     }
     portInit();
     if (resume != NULL) {
-        int rs, rk, rm, re, rp, ryaw;
-        float rx, ry, rz;
         if (sscanf(resume, "%d,%d,%i,%d,%d,%f,%f,%f,%d", &rs, &rk, &rm, &re, &rp, &rx, &ry, &rz, &ryaw) != 9) {
             portAbort("PORT: bad --resume %s", resume);
         }
@@ -346,7 +391,10 @@ int main(int argc, char **argv) {
     for (i = 0; i < frames; i++) {
         for (e = 0; e < sEventCount; e++) {
             if (sEvents[e].frame == i) {
-                if (sEvents[e].press) {
+                if (sEvents[e].press == 2) {
+                    gPortHeadlessStickX = sEvents[e].stickX;
+                    gPortHeadlessStickY = sEvents[e].stickY;
+                } else if (sEvents[e].press) {
                     sHeldButtons |= sEvents[e].button;
                 } else {
                     sHeldButtons &= ~sEvents[e].button;
@@ -358,6 +406,23 @@ int main(int argc, char **argv) {
         if ((i + 1) % 60 == 0) {
             printf("frame %u %s\n", i + 1, port_debug_stats());
             fflush(stdout);
+        }
+        /* the test pokes fire once: a quickload's replay (below) runs their frames again */
+        if (pokeAt != 0 && i + 1 == pokeAt) {
+            portRandoPoke(pokeFlag, pokeSpawn);
+            pokeAt = 0;
+        }
+        if (resume != NULL && resumeAgainAt != 0 && i + 1 == resumeAgainAt) {
+            port_resume_request(resumeAgainSlot >= 0 ? resumeAgainSlot : rs, rk, rm, re, rp, rx, ry, rz, ryaw);
+            resumeAgainAt = 0;
+        }
+        if (coinsAt != 0 && i + 1 == coinsAt) {
+            portRandoPokeCoins(coins);
+            coinsAt = 0;
+        }
+        if (warpAt != 0 && i + 1 == warpAt) {
+            portRandoPokeWarp(warpMap, warpExit);
+            warpAt = 0;
         }
         if (qsAt != 0 && i + 1 == qsAt) {
             if (!port_qs_save_begin()) {
@@ -387,6 +452,10 @@ int main(int argc, char **argv) {
     if (progress) {
         printf("progress %s\n", port_level_progress());
         printf("summary %s\n", port_save_summary());
+        fflush(stdout);
+    }
+    if (randoDump) {
+        printf("rando %s\n", port_rando_state());
         fflush(stdout);
     }
     return 0;
