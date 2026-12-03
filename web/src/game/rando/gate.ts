@@ -226,11 +226,13 @@ const POOL_VANILLA: number[] = [
 ];
 const POOL_MOVES: number[] = [ItemPool.shop, ItemPool.moves, ItemPool.shockwave, ItemPool.trainingmoves];
 
-// moves a file may start with: the training moves, climbing, cannons and slam are always given (fast start) and need
-// to be in the list (else the randomizer shuffles them as items)
-const START_REQUIRED = [8, 9, 10, 11, 12, 13, 295];
+// moves a file may start with. Climbing and Cannons are never gated (the game has no "can't climb" or "can't use
+// cannons" state), so they must be in the list; without the moves feature the training moves and the first slam are
+// a new file's too (fast start), so they must be as well (else the randomizer shuffles them as items)
+const START_ALWAYS = [12, 295];
+const START_WITHOUT_MOVES = [8, 9, 10, 11, 13];
 const START_MOVES = new Set<number>([
-  ...START_REQUIRED, 14, 172, // slam copies
+  ...START_ALWAYS, ...START_WITHOUT_MOVES, 14, 172, // slam copies
   16, 17, 18, 20, 21, 22, 24, 25, 26, 28, 29, 30, 32, 33, 34, // specials
   35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
 ]);
@@ -293,9 +295,12 @@ export function checkSettings(settings: Record<string, SettingValue>, options: G
     }
   }
   const startList = get('starting_moves_list_1');
-  if (!START_REQUIRED.every((x) => Array.isArray(startList) && startList.includes(x))) {
+  const required = movesShuffled ? START_ALWAYS : [...START_ALWAYS, ...START_WITHOUT_MOVES];
+  if (!required.every((x) => Array.isArray(startList) && startList.includes(x))) {
     problems.push(
-      'starting_moves_list_1 must hold the training moves, Climbing, Cannons and a Progressive Slam (webby-kong starts every file with them)',
+      movesShuffled
+        ? 'starting_moves_list_1 must hold Climbing and Cannons (webby-kong never takes them away)'
+        : 'starting_moves_list_1 must hold the training moves, Climbing, Cannons and a Progressive Slam (webby-kong starts every file with them)',
     );
   }
   check('starting_kongs_count', typeof get('starting_kongs_count') === 'number' && (get('starting_kongs_count') as number) >= 1 && (get('starting_kongs_count') as number) <= 5);
@@ -304,7 +309,8 @@ export function checkSettings(settings: Record<string, SettingValue>, options: G
   if (!kongsShuffled && startKongs !== 1 && startKongs !== 5) {
     problems.push(`starting_kongs_count = ${startKongs} (without kong shuffle only 1 or all 5)`);
   }
-  if (!kongsShuffled && startKongs === 1 && get('starting_kong') !== 0) {
+  // (Kongs.any, 5, resolves to DK too: without kong shuffle the randomizer always starts as DK)
+  if (!kongsShuffled && startKongs === 1 && get('starting_kong') !== 0 && get('starting_kong') !== 5) {
     bad('starting_kong', 'without kong shuffle the file starts as DK, who frees the others');
   }
 

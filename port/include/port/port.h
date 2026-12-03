@@ -207,14 +207,31 @@ s32 portRandoLocationItemType(s32 flag);             /* RANDO_ITEM_* at the loca
 s32 portRandoItemModel(const RandoItem *it);         /* setup object model that shows it; -1: none */
 s32 portRandoItemActor(const RandoItem *it);         /* pickup actor that shows it; 0: none */
 void portRandoObjectModel(s32 map, s32 objectId, s16 *modelType, f32 *scale); /* a setup object's shown item */
+const RandoLocation *portRandoShopOffer(s32 placement); /* an unbought, non-empty shop slot; NULL: none */
+s32 portRandoShopPrice(const RandoLocation *l);       /* coins it costs now (progressive moves: tier price) */
+void portRandoShopBuy(const RandoLocation *l);        /* marks it bought and gives its item */
+void portRandoItemName(const RandoItem *it, char *out, u32 size);
+void portRandoAnnounce(const RandoItem *it);          /* the page's "received" notice */
+/* src/global/112080_resource_parse.c: a dialogue line the text tables don't have, queued as kindIndex RES_PORT_TEXT */
+#define RES_PORT_TEXT 0xFF
+void resSetPortText(const char *text);
 /* game side (src/global/3C10_map_transition.c) */
 void mapRandoApplyGoals(void);                       /* the seed's B. Locker and Troff 'n' Scoff counts */
-void mapRandoApplyMoves(const RandoInventory *inv);  /* moves into the vanilla inventory fields and flags */
+void mapRandoRefreshMoves(void);                     /* the held moves into the vanilla inventory fields and flags */
 void mapRandoNewFile(void);                          /* a never-saved file's starting state */
+s32 mapSpecialMoveHeld(u8 moveLevel, s32 special);  /* KongInventory.moveLevel holds special move 1..3 */
+s32 mapHasFairyCamera(void);
+s32 mapHasShockwave(void);
+s32 mapKongOwned(s32 kong);                          /* the kong is playable */
 s32 mapRandoObjects(s32 *out, s32 max);              /* the map's seed-location objects: id, model, x, y, z */
+void mapRandoMoveFields(u8 out[31]);                 /* the kong rows' move fields, melons, coins (--rando-dump) */
 void mapRandoDebugReward(s32 flag, s32 spawn);       /* headless --rando-poke: a location's reward without playing */
 void portRandoPoke(s32 flag, s32 spawn);             /* headless: queue one for the game thread */
 s32 portRandoTakePoke(s32 *spawn);                   /* src/global/450_main_loop.c: the queued flag, -1 if none */
+void portRandoPokeCoins(s32 n);                      /* headless --rando-coins: coins for every kong */
+s32 portRandoTakePokeCoins(void);                    /* src/global/450_main_loop.c: the queued coins, 0 if none */
+void portRandoPokeWarp(s32 map, s32 exit);           /* headless --rando-warp: a map transition */
+s32 portRandoTakePokeWarp(s32 *exit);                /* src/global/450_main_loop.c: the queued map, -1 if none */
 /* src/global/F9450_grid_nodes.c: what receiving an item does (the counters and effects it isn't derived for) */
 void gridRandoGive(u8 playerIndex, const RandoItem *item);
 s32 flagMapObjectLookup(s32 map, s32 id);            /* src/global/135D30_flags.c gMapObjectFlags; -1: none */

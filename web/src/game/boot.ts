@@ -231,7 +231,10 @@ export async function start(romBytes: ArrayBuffer): Promise<void> {
   window.Module = module;
   dbg.moduleReady(); // before callMain: applies the saved trace mask from boot
   module.callMain([...settings.args(), '--save-file', saves.path()]);
-  if (seed) toast('Randomizer seed ' + rando.hashLabel(seed.info.compiled.hash));
+  if (seed) {
+    toast('Randomizer seed ' + rando.hashLabel(seed.info.compiled.hash));
+    module.onRandoItem = (name) => toast('Received ' + name);
+  }
   settings.started();
   qs.started().catch((err) => console.warn('quicksave resume failed', err));
   touch.started();

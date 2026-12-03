@@ -286,14 +286,17 @@ int main(int argc, char **argv) {
     const char *rom = NULL, *input = NULL;
     u32 frames = 600, i;
     int a, e;
+    int rs, rk, rm, re, rp, ryaw;
+    float rx, ry, rz;
     u8 *qsBuf = NULL;
     u32 qsAt = 0, qsLoadAt = 0;
     int qsLoaded = 0;
     const char *resume = NULL;
+    u32 resumeAgainAt = 0;
     int progress = 0, randoDump = 0;
     const char *rando = NULL;
-    u32 pokeAt = 0;
-    int pokeFlag = -1, pokeSpawn = 0;
+    u32 pokeAt = 0, coinsAt = 0, warpAt = 0;
+    int pokeFlag = -1, pokeSpawn = 0, coins = 0, warpMap = 0, warpExit = 0;
     for (a = 1; a < argc; a++) {
         if (strcmp(argv[a], "--rom") == 0 && a + 1 < argc) {
             rom = argv[++a];
@@ -314,6 +317,9 @@ int main(int argc, char **argv) {
             qsLoadAt = (u32)strtoul(argv[++a], NULL, 0);
         } else if (strcmp(argv[a], "--resume") == 0 && a + 1 < argc) {
             resume = argv[++a];
+        } else if (strcmp(argv[a], "--resume-again") == 0 && a + 1 < argc) {
+            /* frame: the --resume point once more, the file reloaded from the saved EEPROM (save/load tests) */
+            resumeAgainAt = (u32)strtoul(argv[++a], NULL, 0);
         } else if (strcmp(argv[a], "--drawdist") == 0 && a + 1 < argc) {
             setDrawDistance(atof(argv[++a]));
         } else if (strcmp(argv[a], "--audio-rate") == 0 && a + 1 < argc) {
@@ -335,13 +341,24 @@ int main(int argc, char **argv) {
             if (sscanf(argv[++a], "%u:%i:%d", &pokeAt, &pokeFlag, &pokeSpawn) < 2) {
                 portAbort("PORT: bad --rando-poke %s", argv[a]);
             }
+        } else if (strcmp(argv[a], "--rando-coins") == 0 && a + 1 < argc) {
+            /* frame:n: n more coins for every kong at that frame (shop tests) */
+            if (sscanf(argv[++a], "%u:%d", &coinsAt, &coins) != 2) {
+                portAbort("PORT: bad --rando-coins %s", argv[a]);
+            }
+        } else if (strcmp(argv[a], "--rando-warp") == 0 && a + 1 < argc) {
+            /* frame:map:exit: a map transition at that frame, as a door takes (shops tell the level from the map
+             * they are entered from) */
+            if (sscanf(argv[++a], "%u:%i:%i", &warpAt, &warpMap, &warpExit) != 3) {
+                portAbort("PORT: bad --rando-warp %s", argv[a]);
+            }
         }
     }
     if (rom == NULL || !port_node_load_rom(rom)) {
         printf("usage: dk64_headless --rom <dk64-us.z64> [--frames N] [--input file] [--lax] [--trace mask] "
-               "[--qs-save F --qs-load G] [--resume slot,kong,map,exit,hasPos,x,y,z,yaw] [--drawdist K] "
+               "[--qs-save F --qs-load G] [--resume slot,kong,map,exit,hasPos,x,y,z,yaw [--resume-again F]] [--drawdist K] "
                "[--audio-rate 22050|44100] [--hrtf 0|1] [--disco-chunky 0|1] [--fb-hash] [--progress] "
-               "[--rando seed.bin [--rando-dump] [--rando-poke frame:flag[:spawn]]]\n");
+               "[--rando seed.bin [--rando-dump] [--rando-poke frame:flag[:spawn]] [--rando-coins frame:n] [--rando-warp frame:map:exit]]\n");
         return 2;
     }
     if (rando != NULL && !portRandoLoadFile(rando)) {
@@ -353,8 +370,6 @@ int main(int argc, char **argv) {
     }
     portInit();
     if (resume != NULL) {
-        int rs, rk, rm, re, rp, ryaw;
-        float rx, ry, rz;
         if (sscanf(resume, "%d,%d,%i,%d,%d,%f,%f,%f,%d", &rs, &rk, &rm, &re, &rp, &rx, &ry, &rz, &ryaw) != 9) {
             portAbort("PORT: bad --resume %s", resume);
         }
@@ -378,6 +393,15 @@ int main(int argc, char **argv) {
         }
         if (pokeAt != 0 && i + 1 == pokeAt) {
             portRandoPoke(pokeFlag, pokeSpawn);
+        }
+        if (resume != NULL && resumeAgainAt != 0 && i + 1 == resumeAgainAt) {
+            port_resume_request(rs, rk, rm, re, rp, rx, ry, rz, ryaw);
+        }
+        if (coinsAt != 0 && i + 1 == coinsAt) {
+            portRandoPokeCoins(coins);
+        }
+        if (warpAt != 0 && i + 1 == warpAt) {
+            portRandoPokeWarp(warpMap, warpExit);
         }
         if (qsAt != 0 && i + 1 == qsAt) {
             if (!port_qs_save_begin()) {

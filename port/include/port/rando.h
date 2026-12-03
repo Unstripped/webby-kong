@@ -10,7 +10,7 @@
  * with anything that changes what a seed means to the game: the same .lanky then gets a new fingerprint. */
 
 #define RANDO_MAGIC 0x31524B57u /* "WKR1" */
-#define RANDO_FORMAT 1
+#define RANDO_FORMAT 2
 #define RANDO_MAX_SIZE 0x10000
 #define RANDO_MAX_LOCATIONS 2048
 
@@ -55,6 +55,9 @@ typedef struct {
     u16 blockers[8];  /* B. Locker GB counts per lobby (gWorldGoldenBananaGoals) */
     u16 troff[8];     /* Troff 'n' Scoff CB counts per level (gWorldBananaDeliveryGoals) */
     u32 shuffled;     /* RANDO_SHUF_*: vanilla item types whose locations the seed moved items between */
+    u8 slamPrices[3];    /* progressive moves' shop prices by the level held: slam 0..2 */
+    u8 beltPrices[2];    /* belt 0..1 */
+    u8 upgradePrices[3]; /* instrument upgrades 0..2 */
 } RandoGame;
 
 /* RandoGame.shuffled: what a file holds of a shuffled type comes from the seed's locations; of the others, from their
@@ -122,19 +125,22 @@ enum {
 enum {
     RANDO_LOC_OBJECT = 0, /* a setup (model-2) object: map + objectId */
     RANDO_LOC_FLAG = 1,   /* a reward the game spawns or awards under `flag` (actors, medals, cutscenes) */
+    RANDO_LOC_SHOP = 2,   /* a shop slot: objectId is its placement index, vendor * 40 + kong * 8 + level (vendor 0
+                           * Cranky, 1 Funky, 2 Candy; level 7 Isles); a slot every kong shares has a record each */
 };
 
-/* A place that holds an item: checked once its vanilla flag is set (the game's own collection sets it) */
+/* A place that holds an item: checked once its vanilla flag is set (the game's own collection sets it), a shop slot
+ * once bought (its bit in the save's seed area) */
 typedef struct {
-    s16 flag;     /* permanent flag of the location (the vanilla item's flag there) */
+    s16 flag;     /* permanent flag of the location (the vanilla item's flag there); -1 for a shop slot */
     u8 kind;      /* RANDO_LOC_* */
     u8 oldType;   /* the randomizer's Types value of the vanilla item here */
     u8 map;       /* RANDO_LOC_OBJECT */
     u8 oldKong;   /* kong of the vanilla item (5: any) */
-    u16 objectId; /* RANDO_LOC_OBJECT: the setup entry's map object id */
+    u16 objectId; /* RANDO_LOC_OBJECT: the setup entry's map object id; RANDO_LOC_SHOP: placement index */
     RandoItem item;
     u16 location; /* the randomizer's Locations value (traces, debugging) */
-    u16 pad;
+    u16 price;    /* RANDO_LOC_SHOP: coins (progressive moves cost RandoGame's tier price instead) */
 } RandoLocation;
 
 /* What a file holds of the shuffled items: the new-file items plus the item at every checked location (derived, not

@@ -180,13 +180,49 @@ int portRandoLoadFile(const char *path) {
 
 static s32 sPokeFlag = -1;
 static s32 sPokeSpawn;
+static s32 sPokeCoins;
+static s32 sPokeWarpMap = -1;
+static s32 sPokeWarpExit;
 
 /* --rando-poke: a seed location's reward for the game thread to give (src/global/450_main_loop.c) */
 void portRandoPoke(s32 flag, s32 spawn) {
     sPokeFlag = flag;
     sPokeSpawn = spawn;
 }
+
+/* --rando-coins: coins for every kong (shop tests) */
+void portRandoPokeCoins(s32 n) {
+    sPokeCoins = n;
+}
+
+/* --rando-warp: a map transition (shop tests) */
+void portRandoPokeWarp(s32 map, s32 exit) {
+    sPokeWarpMap = map;
+    sPokeWarpExit = exit;
+}
 #endif
+
+s32 portRandoTakePokeWarp(s32 *exit) {
+#ifdef PORT_HEADLESS
+    s32 map = sPokeWarpMap;
+    sPokeWarpMap = -1;
+    *exit = sPokeWarpExit;
+    return map;
+#else
+    *exit = 0;
+    return -1;
+#endif
+}
+
+s32 portRandoTakePokeCoins(void) {
+#ifdef PORT_HEADLESS
+    s32 n = sPokeCoins;
+    sPokeCoins = 0;
+    return n;
+#else
+    return 0;
+#endif
+}
 
 s32 portRandoTakePoke(s32 *spawn) {
 #ifdef PORT_HEADLESS
@@ -296,11 +332,14 @@ static void tailHeader(u8 out[RANDO_TAIL_HEADER]) {
 /* after the EEPROM is read and validated: marks the image as this seed's (web/src/game/rando/play.ts checks the mark
  * before the game starts, so a different one here is a bug; refusing keeps it from being overwritten). usedEnd: the
  * first byte past the game's own data. 1 when it marked the image (the caller saves it at once). */
+static u8 *sEeprom; /* the EEPROM image the seed area is in (sEepromSlotBuffer) */
+
 s32 portRandoEepromBind(u8 *eeprom, u32 usedEnd) {
     u8 want[RANDO_TAIL_HEADER];
     if (gRandoGame == NULL) {
         return 0;
     }
+    sEeprom = eeprom;
     if (usedEnd > RANDO_TAIL_START) {
         portAbort("PORT: rando: the EEPROM data (%u bytes) overlaps the seed's save area at %u", usedEnd,
                   RANDO_TAIL_START);
@@ -382,10 +421,13 @@ void portRandoFlagSet(s32 flag, s32 was, s32 now) {
 static const s16 kBlueprintModels[5] = { 0xDE, 0xE0, 0xE1, 0xDD, 0xDF };
 static const s16 kBlueprintActors[5] = { 0x4E, 0x4B, 0x4D, 0x4F, 0x4C };
 
-/* the model-2 (setup object) type that shows `it`, -1 when none does */
+/* the model-2 (setup object) type that shows `it`, -1 when none does. Moves and kongs have no model of their own in the
+ * game: they show as a golden banana (the page names what was received). */
 s32 portRandoItemModel(const RandoItem *it) {
     switch (it->type) {
     case RANDO_ITEM_GB:
+    case RANDO_ITEM_MOVE:
+    case RANDO_ITEM_KONG:
         return 0x74;
     case RANDO_ITEM_BLUEPRINT:
         return kBlueprintModels[it->kong < 5 ? it->kong : 0];
@@ -411,6 +453,8 @@ s32 portRandoItemModel(const RandoItem *it) {
 s32 portRandoItemActor(const RandoItem *it) {
     switch (it->type) {
     case RANDO_ITEM_GB:
+    case RANDO_ITEM_MOVE:
+    case RANDO_ITEM_KONG:
         return 0x2D;
     case RANDO_ITEM_BLUEPRINT:
         return kBlueprintActors[it->kong < 5 ? it->kong : 0];
@@ -611,15 +655,96 @@ static void vanillaHoldings(RandoInventory *inv) {
         inv->companyCoins |= 2;
     }
 }
+/* ---- shop slots (RANDO_LOC_SHOP): bought when the slot's bit in the current file's seed area is set ---- */
+
+extern u8 gEepromCurrentSlot; /* src/global/104F0_eeprom.c */
+
+static s32 shopBought(u32 placement) {
+    const u8 *s = sEeprom != NULL ? tailSlot(sEeprom, gEepromCurrentSlot) : NULL;
+    return s != NULL && placement < 128 && (s[placement / 8] >> (placement % 8)) & 1;
+}
+
+/* the seed's shop slot at `placement` that holds something and is not bought yet; NULL when none */
+const RandoLocation *portRandoShopOffer(s32 placement) {
+    u32 i;
+    if (gRandoGame == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < sRando.locCount; i++) {
+        const RandoLocation *l = &sRando.locs[i];
+        if (l->kind == RANDO_LOC_SHOP && l->objectId == placement) {
+            return (l->item.type != RANDO_ITEM_NONE && !shopBought(placement)) ? l : NULL;
+        }
+    }
+    return NULL;
+}
+
+/* what the slot costs now: a progressive move the tier price of the level the file holds */
+s32 portRandoShopPrice(const RandoLocation *l) {
+    const RandoInventory *inv = portRandoInventory();
+    if (l->item.type == RANDO_ITEM_MOVE) {
+        switch (l->item.level) {
+        case RANDO_MOVE_SLAM:
+            return gRandoGame->slamPrices[inv->slam > 2 ? 2 : inv->slam];
+        case RANDO_MOVE_BELT:
+            return gRandoGame->beltPrices[inv->belt > 1 ? 1 : inv->belt];
+        case RANDO_MOVE_UPGRADE:
+            return gRandoGame->upgradePrices[inv->upgrades > 2 ? 2 : inv->upgrades];
+        }
+    }
+    return l->price;
+}
+
+/* marks the slot bought (every kong's, when they share it) and gives its item */
+void portRandoShopBuy(const RandoLocation *l) {
+    u8 *s = sEeprom != NULL ? tailSlot(sEeprom, gEepromCurrentSlot) : NULL;
+    u32 i;
+    if (s == NULL) {
+        return;
+    }
+    for (i = 0; i < sRando.locCount; i++) {
+        const RandoLocation *o = &sRando.locs[i];
+        if (o->kind == RANDO_LOC_SHOP && o->location == l->location && o->objectId < 128) {
+            s[o->objectId / 8] |= 1 << (o->objectId % 8);
+        }
+    }
+    sInvValid = 0;
+    PORT_TRACE(PORT_TRACE_MAP, "rando: shop slot %d (location %d) gives item %d/%d/%d", l->objectId, l->location,
+               l->item.type, l->item.level, l->item.kong);
+    gridRandoGive(0, &l->item);
+}
 
 /* 1 when the location's item has been received */
 s32 portRandoLocationChecked(const RandoLocation *l) {
+    if (l->kind == RANDO_LOC_SHOP) {
+        return shopBought(l->objectId);
+    }
     return flagGet(l->flag, 0) != 0;
+}
+
+/* calls `fn` once per checked location (a location with records in several maps, or a shop slot every kong shares,
+ * counts once) */
+#define RANDO_MAX_LOCATION_ID 4096
+static void forEachChecked(void (*fn)(const RandoLocation *, void *), void *arg) {
+    static u8 seen[RANDO_MAX_LOCATION_ID / 8];
+    u32 i;
+    memset(seen, 0, sizeof seen);
+    for (i = 0; i < sRando.locCount; i++) {
+        const RandoLocation *l = &sRando.locs[i];
+        u32 id = l->location % RANDO_MAX_LOCATION_ID;
+        if (!((seen[id / 8] >> (id % 8)) & 1) && portRandoLocationChecked(l)) {
+            seen[id / 8] |= 1 << (id % 8);
+            fn(l, arg);
+        }
+    }
+}
+
+static void addChecked(const RandoLocation *l, void *inv) {
+    addItem(inv, &l->item);
 }
 
 const RandoInventory *portRandoInventory(void) {
     u32 i;
-    s32 prevFlag = -1;
     if (sInvValid) {
         return &sInv;
     }
@@ -631,17 +756,142 @@ const RandoInventory *portRandoInventory(void) {
         sInv.kongs |= gRandoGame->startingKongs;
         sInv.keys |= gRandoGame->keysAtStart;
         vanillaHoldings(&sInv);
-        /* by flag: a location with records in several maps counts once */
-        for (i = 0; i < sRando.locCount; i++) {
-            const RandoLocation *l = &sRando.locs[sRando.byFlag[i]];
-            if (l->flag != prevFlag && portRandoLocationChecked(l)) {
-                addItem(&sInv, &l->item);
-            }
-            prevFlag = l->flag;
-        }
+        forEachChecked(addChecked, &sInv);
     }
     sInvValid = 1;
     return &sInv;
+}
+
+/* ---- an item's name (the shops' widget, the page's "received" notice) ---- */
+
+static const char *const kKongNames[5] = { "Donkey Kong", "Diddy Kong", "Lanky Kong", "Tiny Kong", "Chunky Kong" };
+static const char *const kSpecialNames[5][3] = {
+    { "Baboon Blast", "Strong Kong", "Gorilla Grab" },
+    { "Chimpy Charge", "Rocketbarrel Boost", "Simian Spring" },
+    { "Orangstand", "Baboon Balloon", "Orangstand Sprint" },
+    { "Mini Monkey", "Pony Tail Twirl", "Monkeyport" },
+    { "Hunky Chunky", "Primate Punch", "Gorilla Gone" },
+};
+static const char *const kGunNames[5] = { "Coconut Shooter", "Peanut Popguns", "Grape Shooter", "Feather Bow",
+                                          "Pineapple Launcher" };
+static const char *const kInstrumentNames[5] = { "Bongo Blast", "Guitar Gazump", "Trombone Tremor", "Saxophone Slam",
+                                                 "Triangle Trample" };
+static const char *const kFlagMoveNames[6] = { "Diving", "Orange Throwing", "Barrel Throwing", "Vine Swinging",
+                                               "Fairy Camera", "Shockwave" };
+static const char *const kLevelNames[8] = { "Jungle Japes", "Angry Aztec", "Frantic Factory", "Gloomy Galleon",
+                                            "Fungi Forest", "Crystal Caves", "Creepy Castle", "Hideout Helm" };
+
+void portRandoItemName(const RandoItem *it, char *out, u32 size) {
+    u32 k = it->kong < 5 ? it->kong : 0;
+    switch (it->type) {
+    case RANDO_ITEM_KONG:
+        snprintf(out, size, "%s", kKongNames[k]);
+        return;
+    case RANDO_ITEM_GB:
+        snprintf(out, size, "Golden Banana");
+        return;
+    case RANDO_ITEM_BLUEPRINT:
+        snprintf(out, size, "%s's Blueprint", kKongNames[k]);
+        return;
+    case RANDO_ITEM_FAIRY:
+        snprintf(out, size, "Banana Fairy");
+        return;
+    case RANDO_ITEM_KEY:
+        snprintf(out, size, "Key %d (%s)", (it->level & 7) + 1, kLevelNames[it->level & 7]);
+        return;
+    case RANDO_ITEM_CROWN:
+        snprintf(out, size, "Battle Crown");
+        return;
+    case RANDO_ITEM_COMPANYCOIN:
+        snprintf(out, size, it->kong ? "Rareware Coin" : "Nintendo Coin");
+        return;
+    case RANDO_ITEM_MEDAL:
+        snprintf(out, size, "Banana Medal");
+        return;
+    case RANDO_ITEM_BEAN:
+        snprintf(out, size, "Bean");
+        return;
+    case RANDO_ITEM_PEARL:
+        snprintf(out, size, "Pearl");
+        return;
+    case RANDO_ITEM_RAINBOW:
+        snprintf(out, size, "Rainbow Coin");
+        return;
+    case RANDO_ITEM_JUNK:
+        snprintf(out, size, "Junk Item");
+        return;
+    case RANDO_ITEM_MOVE:
+        switch (it->level) {
+        case RANDO_MOVE_SPECIAL:
+        case RANDO_MOVE_SPECIAL + 1:
+        case RANDO_MOVE_SPECIAL + 2:
+            snprintf(out, size, "%s", kSpecialNames[k][it->level - RANDO_MOVE_SPECIAL]);
+            return;
+        case RANDO_MOVE_SLAM:
+            snprintf(out, size, "Progressive Slam");
+            return;
+        case RANDO_MOVE_GUN:
+            snprintf(out, size, "%s", kGunNames[k]);
+            return;
+        case RANDO_MOVE_HOMING:
+            snprintf(out, size, "Homing Ammo");
+            return;
+        case RANDO_MOVE_SNIPER:
+            snprintf(out, size, "Sniper Scope");
+            return;
+        case RANDO_MOVE_BELT:
+            snprintf(out, size, "Ammo Belt");
+            return;
+        case RANDO_MOVE_INSTRUMENT:
+            snprintf(out, size, "%s", kInstrumentNames[k]);
+            return;
+        case RANDO_MOVE_UPGRADE:
+            snprintf(out, size, "Instrument Upgrade");
+            return;
+        case RANDO_MOVE_FLAG:
+            snprintf(out, size, "%s", kFlagMoveNames[it->kong < 6 ? it->kong : 0]);
+            return;
+        case RANDO_MOVE_CLIMBING:
+            snprintf(out, size, "Climbing");
+            return;
+        case RANDO_MOVE_CAMERA_SHOCKWAVE:
+            snprintf(out, size, "Fairy Camera and Shockwave");
+            return;
+        case RANDO_MOVE_CANNONS:
+            snprintf(out, size, "Barrel Cannons");
+            return;
+        }
+        break;
+    }
+    snprintf(out, size, "Nothing");
+}
+
+/* the page's notice of a received item (web/src/game/boot.ts Module.onRandoItem) */
+EM_JS(void, port_rando_received, (const char *name), {
+    if (Module.onRandoItem) {
+        Module.onRandoItem(UTF8ToString(name));
+    }
+});
+
+void portRandoAnnounce(const RandoItem *it) {
+    char name[64];
+    portRandoItemName(it, name, sizeof name);
+    PORT_TRACE(PORT_TRACE_MAP, "rando: received %s", name);
+    port_rando_received(name);
+}
+
+typedef struct {
+    char *o;
+    char *end;
+    s32 first;
+} JsonList;
+
+static void appendChecked(const RandoLocation *l, void *arg) {
+    JsonList *j = arg;
+    if (j->end - j->o > 16) {
+        j->o += snprintf(j->o, j->end - j->o, "%s%d", j->first ? "" : ",", l->location);
+        j->first = 0;
+    }
 }
 
 /* JSON for headless --rando-dump and the debug API: the derived inventory and the checked locations */
@@ -649,8 +899,6 @@ EMSCRIPTEN_KEEPALIVE const char *port_rando_state(void) {
     static char buf[8192];
     char *o = buf, *end = buf + sizeof buf;
     const RandoInventory *v;
-    u32 i;
-    s32 prevFlag = -1, first = 1;
     if (gRandoGame == NULL) {
         return "{\"active\":false}";
     }
@@ -665,13 +913,22 @@ EMSCRIPTEN_KEEPALIVE const char *port_rando_state(void) {
                   v->crowns, v->medals, v->rainbowCoins, v->companyCoins, v->kongs, v->special[0], v->special[1],
                   v->special[2], v->special[3], v->special[4], v->slam, v->belt, v->upgrades, v->guns,
                   v->instruments, v->homing, v->sniper, v->flagMoves, v->goldenBananas, v->junk);
-    for (i = 0; i < sRando.locCount && end - o > 16; i++) {
-        const RandoLocation *l = &sRando.locs[sRando.byFlag[i]];
-        if (l->flag != prevFlag && portRandoLocationChecked(l)) {
-            o += snprintf(o, end - o, "%s%d", first ? "" : ",", l->location);
-            first = 0;
+    {
+        JsonList checked;
+        checked.o = o;
+        checked.end = end;
+        checked.first = 1;
+        forEachChecked(appendChecked, &checked);
+        o = checked.o;
+    }
+    {
+        u8 f[31];
+        s32 j;
+        mapRandoMoveFields(f);
+        o += snprintf(o, end - o, "],\"moveFields\":[");
+        for (j = 0; j < 31; j++) {
+            o += snprintf(o, end - o, "%s%d", j ? "," : "", f[j]);
         }
-        prevFlag = l->flag;
     }
     o += snprintf(o, end - o, "],\"objects\":[");
     {

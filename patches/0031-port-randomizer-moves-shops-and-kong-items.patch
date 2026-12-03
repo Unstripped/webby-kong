@@ -1,0 +1,770 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: webby-kong port <port@webby-kong.invalid>
+Date: Thu, 3 Dec 2026 01:13:12 -0700
+Subject: [PATCH] port: randomizer moves, shops and kong items
+
+
+diff --git a/src/global/104F0_eeprom.c b/src/global/104F0_eeprom.c
+index b878967..e2e7a1f 100644
+--- a/src/global/104F0_eeprom.c
++++ b/src/global/104F0_eeprom.c
+@@ -786,7 +786,7 @@ void eepromRefillHalfConsumables(void) {
+     if (flagGet(0x184, 0) != 0) {
+         gPlayerInventoryTable[0].throwAmmo = slotQueueGetMaxValue(4, 0) * 0.5;
+     }
+-    if (flagGet(0x179, 0) != 0) {
++    if (mapHasFairyCamera()) { /* PORT: was flagGet(0x179) */
+         gPlayerInventoryTable[0].cameraFilm = slotQueueGetMaxValue(6, 0) * 0.5;
+     }
+     if (D_807FC952 != 0) {
+@@ -852,6 +852,9 @@ void eepromLoadPlayerData(u8 slot, s32 fromCopy) {
+     }
+     gPlayerCharacterId[0] = 0;
+     portRandoInventoryDirty(); /* PORT: another file's location flags */
++    if (gRandoGame != NULL && (gRandoGame->features & RANDO_F_MOVES)) {
++        mapRandoRefreshMoves(); /* PORT: a seed's moves are its items; the save's move fields can't hold them all */
++    }
+ }
+ 
+ void eepromRequestSaveRecords(void) {
+diff --git a/src/global/112080_resource_parse.c b/src/global/112080_resource_parse.c
+index 3d33357..1fdeb4f 100644
+--- a/src/global/112080_resource_parse.c
++++ b/src/global/112080_resource_parse.c
+@@ -581,6 +581,19 @@ void resGridBuildGroups(ResQueueActorState *state, ResItem *item, ResParsedList
+     }
+ }
+ 
++/* PORT: a line the text tables don't have (a seed's shop offer): queued as kindIndex RES_PORT_TEXT of any table and
++ * laid out from this buffer when its turn comes */
++static u8 sResPortText[192];
++
++void resSetPortText(const char *text) {
++    s32 i;
++
++    for (i = 0; i < (s32)sizeof(sResPortText) - 1 && text[i] != 0; i++) {
++        sResPortText[i] = text[i];
++    }
++    sResPortText[i] = 0;
++}
++
+ void resApplyKind(Actor *actor, u16 resId, u8 kindIndex) {
+     ResQueueActorState *state;
+     ResParsedList *parsed;
+@@ -595,6 +608,15 @@ void resApplyKind(Actor *actor, u16 resId, u8 kindIndex) {
+     parsed = resNodeGetOrLoad(resId, 0);
+     link = &state->rows;
+     state->resId = resId;
++    if (kindIndex == RES_PORT_TEXT) { /* PORT */
++        for (i = 0; sResPortText[i] != 0; i++) {
++        }
++        while (*link != NULL) {
++            link = &(*link)->next;
++        }
++        textLayoutAppendRows(state, sResPortText, i);
++        return;
++    }
+     item = parsed->lists[kindIndex].items;
+     for (i = 0; i < parsed->lists[kindIndex].count; i++) {
+         while (*link != NULL) {
+diff --git a/src/global/3C10_map_transition.c b/src/global/3C10_map_transition.c
+index 55f2ef4..bc4c33c 100644
+--- a/src/global/3C10_map_transition.c
++++ b/src/global/3C10_map_transition.c
+@@ -4,6 +4,7 @@
+ #include "map.h"
+ #include "proto/global/117190_menu_transition.h"
+ #include "proto/global/135D30_flags.h"
++#include "proto/global/10D2D0_health_hud.h"
+ #include "proto/global/136820_fault.h"
+ #include "proto/global/15050_heap.h"
+ #include "proto/global/201B0_camera.h"
+@@ -796,30 +797,104 @@ void mapRandoApplyGoals(void) {
+     }
+ }
+ 
+-/* the moves of `inv` as the vanilla inventory holds them: flags for the training moves, camera and shockwave
+- * (0x179 holds both), the move fields of every kong row */
+-void mapRandoApplyMoves(const RandoInventory *inv) {
+-    static const s16 kFlagMoveFlags[6] = { 0x182, 0x184, 0x185, 0x183, 0x179, 0x179 }; /* RANDO_FLAGMOVE_* */
++static s32 mapRandoMovesShuffled(void) {
++    return gRandoGame != NULL && (gRandoGame->features & RANDO_F_MOVES);
++}
++
++/* the file's moves into the vanilla inventory fields and flags, from the seed's items it holds: the training moves'
++ * flags (0x182..0x185; under the always-on fast start they mean only "has the move") and the move fields of every
++ * kong row. With the moves shuffled the specials are a bit per move (any of the three, in any order; the readers ask
++ * mapSpecialMoveHeld), and this runs whenever the items change: the fields are not what the save keeps of them. */
++void mapRandoRefreshMoves(void) {
++    static const s16 kTrainingFlags[4] = { 0x182, 0x184, 0x185, 0x183 }; /* RANDO_FLAGMOVE_DIVE..VINES */
++    const RandoInventory *inv;
+     KongInventory *row;
+     s32 k;
+     s32 m;
+     s32 bits;
++    u8 melons;
+ 
+-    for (m = 0; m < 6; m++) {
+-        if (inv->flagMoves & (1 << m)) {
+-            flagSet(kFlagMoveFlags[m], 1, 0);
++    if (gRandoGame == NULL) {
++        return;
++    }
++    inv = portRandoInventory();
++    for (m = 0; m < 4; m++) {
++        if (((inv->flagMoves >> m) & 1) != (flagGet(kTrainingFlags[m], 0) != 0)) {
++            flagSet(kTrainingFlags[m], (inv->flagMoves >> m) & 1, 0);
+         }
+     }
+     for (k = 0; k < 5; k++) {
+         row = &gPlayerInventoryTable[0].kong[k];
+-        /* the vanilla field counts specials bought in order; the gate lets only 1, 1-2 or 1-3 through */
+         bits = inv->special[k];
+-        row->moveLevel = bits == 7 ? 3 : bits == 3 ? 2 : bits == 1 ? 1 : 0;
++        if (mapRandoMovesShuffled()) {
++            row->moveLevel = bits;
++        } else {
++            /* the vanilla field counts the specials bought in order; the gate lets only 1, 1-2 or 1-3 through */
++            row->moveLevel = bits == 7 ? 3 : bits == 3 ? 2 : bits == 1 ? 1 : 0;
++        }
+         row->slamLevel = inv->slam > 3 ? 3 : inv->slam;
+         row->weaponFlags = ((inv->guns >> k) & 1) | (inv->homing ? 2 : 0) | (inv->sniper ? 4 : 0);
+         row->ammoBeltLevel = inv->belt > 2 ? 2 : inv->belt;
+         row->instrumentFlags = ((inv->instruments >> k) & 1) | (((1 << (inv->upgrades > 3 ? 3 : inv->upgrades)) - 1) << 1);
+     }
++    /* a melon per instrument step, as Candy's sales give them */
++    melons = 1 + ((inv->instruments != 0 || inv->upgrades >= 1) ? 1 : 0) + (inv->upgrades >= 2 ? 1 : 0);
++    if (gPlayerInventoryTable[0].melons < melons) {
++        gPlayerInventoryTable[0].melons = melons;
++        healthRefill(0);
++    }
++}
++
++/* the move fields of every kong row (headless --rando-dump): moveLevel, slamLevel, weaponFlags, ammoBeltLevel,
++ * instrumentFlags per kong, then the melons and the coins of each kong */
++void mapRandoMoveFields(u8 out[31]) {
++    s32 k;
++    s32 j;
++
++    for (k = 0; k < 5; k++) {
++        for (j = 0; j < 5; j++) {
++            out[k * 5 + j] = gPlayerInventoryTable[0].kong[k].upgrades[j];
++        }
++        out[26 + k] = gPlayerInventoryTable[0].kong[k].coins;
++    }
++    out[25] = gPlayerInventoryTable[0].melons;
++}
++
++/* a special move (1..3) of the kong whose KongInventory.moveLevel is `moveLevel` */
++s32 mapSpecialMoveHeld(u8 moveLevel, s32 special) {
++    if (mapRandoMovesShuffled()) {
++        return (moveLevel >> (special - 1)) & 1;
++    }
++    return moveLevel >= special;
++}
++
++/* the Fairy Camera and the Shockwave: the Banana Fairy's gift (0x179) gives both; a seed that places an item at the
++ * gift has them as items of their own, and 0x179 is only "the gift was given" */
++static s32 mapRandoFairyGiftShuffled(void) {
++    return gRandoGame != NULL && portRandoLocationByFlag(0x179) != NULL;
++}
++
++s32 mapHasFairyCamera(void) {
++    if (mapRandoFairyGiftShuffled()) {
++        return (portRandoInventory()->flagMoves >> RANDO_FLAGMOVE_CAMERA) & 1;
++    }
++    return flagGet(0x179, 0);
++}
++
++s32 mapHasShockwave(void) {
++    if (mapRandoFairyGiftShuffled()) {
++        return (portRandoInventory()->flagMoves >> RANDO_FLAGMOVE_SHOCKWAVE) & 1;
++    }
++    return flagGet(0x179, 0);
++}
++
++/* a kong is playable: freed from its cage (gKongUnlockFlags), or with a seed that hands out kongs, held as an item
++ * (the cage flags then only say the cage is open) */
++s32 mapKongOwned(s32 kong) {
++    if (gRandoGame != NULL && (gRandoGame->features & RANDO_F_KONGS)) {
++        return (portRandoInventory()->kongs >> kong) & 1;
++    }
++    return flagGet(gKongUnlockFlags[kong], 0);
+ }
+ 
+ /* A new file of a seed: what base-hack's new file has (its always-on fast start: training done, Japes open, the
+@@ -841,20 +916,20 @@ void mapRandoNewFile(void) {
+     }
+     locs = portRandoLocations(&count);
+     for (i = 0; i < count; i++) {
+-        if (locs[i].item.type == RANDO_ITEM_NONE) {
++        if (locs[i].item.type == RANDO_ITEM_NONE && locs[i].kind != RANDO_LOC_SHOP) {
+             flagSet(locs[i].flag, 1, 0);
+         }
+     }
+     portRandoInventoryDirty();
+     inv = portRandoInventory();
+-    for (k = 0; k < 5; k++) {
+-        if (inv->kongs & (1 << k)) {
+-            flagSet(gKongUnlockFlags[k], 1, 0);
++    if (!(gRandoGame->features & RANDO_F_KONGS)) {
++        for (k = 0; k < 5; k++) {
++            if (inv->kongs & (1 << k)) {
++                flagSet(gKongUnlockFlags[k], 1, 0);
++            }
+         }
+     }
+-    mapRandoApplyMoves(inv);
+-    /* a melon per instrument step, as Candy's sales give them */
+-    gPlayerInventoryTable[0].melons = 1 + ((inv->instruments != 0 || inv->upgrades >= 1) ? 1 : 0) + (inv->upgrades >= 2 ? 1 : 0);
++    mapRandoRefreshMoves();
+     gPlayerCharacterId[0] = gRandoGame->startingKong;
+ }
+ 
+diff --git a/src/global/42630_cutscene_interp.c b/src/global/42630_cutscene_interp.c
+index 01a1530..82c3d92 100644
+--- a/src/global/42630_cutscene_interp.c
++++ b/src/global/42630_cutscene_interp.c
+@@ -846,7 +846,7 @@ u8 csCondEval(CsCond *cond, CsState *cs, s16 csId) {
+     case 0x34:
+         kong = playerLookupKongByActorType(cond->arg[0]);
+         moveLevel = &gPlayerInventoryTable[gCurrentPlayerIndex].kong[kong].moveLevel;
+-        if (*moveLevel >= cond->arg[1]) {
++        if (mapSpecialMoveHeld(*moveLevel, cond->arg[1])) { /* PORT: seeds' special moves */
+             ret = 1;
+         } else {
+             ret = 0;
+diff --git a/src/global/450_main_loop.c b/src/global/450_main_loop.c
+index 7ceb372..b46d938 100644
+--- a/src/global/450_main_loop.c
++++ b/src/global/450_main_loop.c
+@@ -464,6 +464,24 @@ void mainThreadLoop(void *arg) {
+                 mapRandoDebugReward(pokeFlag, pokeSpawn);
+             }
+         }
++        /* port headless --rando-coins (shop tests): coins for every kong */
++        if (gRandoGame != NULL) {
++            s32 pokeCoins = portRandoTakePokeCoins();
++            s32 k;
++
++            for (k = 0; pokeCoins != 0 && k < 5; k++) {
++                gPlayerInventoryTable[0].kong[k].coins += pokeCoins;
++            }
++        }
++        /* port headless --rando-warp (shop tests): a map transition, as a door takes */
++        if (gRandoGame != NULL) {
++            s32 warpExit;
++            s32 warpMap = portRandoTakePokeWarp(&warpExit);
++
++            if (warpMap >= 0) {
++                mapSaveSlotAndTransition(warpMap, warpExit, 0, 2); /* a door's: the map it leaves is the one returned to */
++            }
++        }
+         /* port dashboard exit (web/menu.js): the pause menu's Save, outside transitions */
+         if (gPortSaveRequest && gEepromLoaded == 1 && (gGameMode == 0 || gGameMode == 1) && !(gScreenRenderFlags & 1)
+             && !(gGlobalPauseFlags & 0x100)) {
+diff --git a/src/global/478F0_cutscene_cmds.c b/src/global/478F0_cutscene_cmds.c
+index 52412da..c388400 100644
+--- a/src/global/478F0_cutscene_cmds.c
++++ b/src/global/478F0_cutscene_cmds.c
+@@ -1868,7 +1868,7 @@ void csCmdHubWorldItemsAdjust(CsState *cs, s16 csId, s16 b, s16 c) {
+         }
+         slot = sHubItemsCycle >> 2;
+         frame = sHubItemsFrames[slot];
+-        if (slot > 0 && flagGet(sPauseKongTables.unlockFlag[slot], 0) == 0) {
++        if (slot > 0 && !mapKongOwned(slot)) { /* PORT: was flagGet(unlockFlag[slot]) */
+             add = 5;
+         } else {
+             add = 0;
+diff --git a/src/global/80150_barrels.c b/src/global/80150_barrels.c
+index cd0180a..216b5d3 100644
+--- a/src/global/80150_barrels.c
++++ b/src/global/80150_barrels.c
+@@ -1332,22 +1332,22 @@ void transformBarrelUpdate(void) {
+         s32 allowed = 0;
+ 
+         if (gPlayerCharacterId[0] < 5) {
+-            itemCount = gPlayerInventoryTable[0].kong[gPlayerCharacterId[0]].moveLevel;
++            itemCount = gPlayerInventoryTable[0].kong[gPlayerCharacterId[0]].moveLevel; /* PORT: asked by mapSpecialMoveHeld */
+         }
+         player = gPrimaryPlayerActor;
+-        if (player->actorType == 5 && gCurrentActor->actorType == 0x28 && itemCount > 0) {
++        if (player->actorType == 5 && gCurrentActor->actorType == 0x28 && mapSpecialMoveHeld(itemCount, 1)) {
+             allowed = 1;
+         }
+-        if (player->actorType == 6 && gCurrentActor->actorType == 0x19 && itemCount > 0) {
++        if (player->actorType == 6 && gCurrentActor->actorType == 0x19 && mapSpecialMoveHeld(itemCount, 1)) {
+             allowed = 1;
+         }
+-        if (player->actorType == 6 && gCurrentActor->actorType == 0x60 && itemCount > 0) {
++        if (player->actorType == 6 && gCurrentActor->actorType == 0x60 && mapSpecialMoveHeld(itemCount, 1)) {
+             allowed = 1;
+         }
+-        if (player->actorType == 4 && gCurrentActor->actorType == 0x38 && itemCount >= 3) {
++        if (player->actorType == 4 && gCurrentActor->actorType == 0x38 && mapSpecialMoveHeld(itemCount, 3)) {
+             allowed = 1;
+         }
+-        if (player->actorType == 2 && gCurrentActor->actorType == 0x39 && itemCount >= 2) {
++        if (player->actorType == 2 && gCurrentActor->actorType == 0x39 && mapSpecialMoveHeld(itemCount, 2)) {
+             allowed = 1;
+         }
+         if (player->actorType == 4 && gCurrentActor->actorType == 0x81) {
+@@ -2340,7 +2340,7 @@ void rocketbarrelUpdate(void) {
+         if (gPlayerCharacterId[0] < 5) {
+             itemCount = gPlayerInventoryTable[0].kong[gPlayerCharacterId[0]].moveLevel;
+         }
+-        if (gPrimaryPlayerActor->actorType == 3 && itemCount >= 2) {
++        if (gPrimaryPlayerActor->actorType == 3 && mapSpecialMoveHeld(itemCount, 2)) {
+             gCurrentActor->flags |= 0x8000;
+             gCurrentActor->interactionType = 1;
+         } else {
+@@ -2663,7 +2663,7 @@ void tagBarrelSpawnKongs(TagBarrelData *orbit) {
+     gSpawnedActor->z = gCurrentActor->z + mathCosF(gCurrentActor->yaw) * 35.0f;
+ 
+     for (i = 0; i < 5; i++) {
+-        if (flagGet(mapGetConfigValue(gCurrentActor->actorType, i), 0)) {
++        if (mapKongOwned(i)) { /* PORT: was flagGet(mapGetConfigValue(..)): a seed's kongs are items */
+             actorType = 0x13C;
+             model = gTagBarrelKongs[i].model;
+         } else {
+@@ -2855,7 +2855,10 @@ void tagBarrelStartSelection(TagBarrelData *data) {
+                 sfxAllocateChannel(0x65, 1.0f);
+                 sfxSetChannelParam(0x65, 0x7E - gTagBarrelKongChannelMasks[data->selected], 1);
+             }
+-            flagSet(mapGetConfigValue(gCurrentActor->actorType, data->selected), 1, 0);
++            if (gRandoGame == NULL || !(gRandoGame->features & RANDO_F_KONGS)) {
++                /* PORT: a seed's kong flags are its cages' locations, not the kongs (mapKongOwned) */
++                flagSet(mapGetConfigValue(gCurrentActor->actorType, data->selected), 1, 0);
++            }
+             tagBarrelSpawnKongs(data);
+             camSaveYaw(playerState->camActor);
+             data->playerYaw = player->yaw;
+@@ -3086,7 +3089,7 @@ void tagBarrelInitUnlockedKongs(Actor *actor) {
+     s32 i;
+ 
+     for (i = 0; i < 5; i++) {
+-        if (flagGet(mapGetConfigValue(actor->actorType, i), 0)) {
++        if (mapKongOwned(i)) { /* PORT: was flagGet(mapGetConfigValue(..)) */
+             actorSetSegmentFlag(actor, gTagBarrelKongs[i].action);
+         }
+     }
+diff --git a/src/global/ACDC0_pause_menu.c b/src/global/ACDC0_pause_menu.c
+index 65bb1ef..1939deb 100644
+--- a/src/global/ACDC0_pause_menu.c
++++ b/src/global/ACDC0_pause_menu.c
+@@ -922,7 +922,7 @@ void hudPauseMenuBuildPage(HudEntry *hud, s32 refresh) {
+             hudPauseMenuAddCounter(hud, 0x122, 0x7D, -0xC, -0xA, pageKong->instrumentEnergy, 2, 0x81);
+             hudPauseMenuSpawnIcon(hud, 7, 0x122, 0x7D, 0.75f, 2, 7);
+         }
+-        if (flagGet(0x179, 0)) {
++        if (mapHasFairyCamera()) { /* PORT: was flagGet(0x179) */
+             hudPauseMenuAddCounter(hud, 0x122, 0xA0, -0xC, -0xA, gPlayerInventoryTable[0].cameraFilm, 1, 0x81);
+             hudPauseMenuSpawnIcon(hud, 6, 0x122, 0xA0, 0.65f, 2, 1);
+         }
+@@ -1034,7 +1034,7 @@ void hudPauseMenuBuildPage(HudEntry *hud, s32 refresh) {
+                 sPauseIconList = flagGet(sPauseCrownFlags[idx], 0);
+                 hudPauseMenuSpawnIcon(hud, (s32)&gCrownSprite, 0xA0, 0x78, 1.0f, 2, 4);
+             }
+-            if (flagGet(0x179, 0)) {
++            if (mapHasFairyCamera()) { /* PORT: was flagGet(0x179) */
+                 sPauseIconList = found[0];
+                 hudPauseMenuSpawnIcon(hud, (s32)&gFairySprite, 0x3C, 0x78, 1.0f, 2, 6);
+                 sPauseIconList = found[1];
+@@ -1047,7 +1047,7 @@ void hudPauseMenuBuildPage(HudEntry *hud, s32 refresh) {
+                 sPauseIconList = flagGet(sPauseCrownFlags[9], 0);
+                 hudPauseMenuSpawnIcon(hud, (s32)&gCrownSprite, 0xA0, 0x91, 1.0f, 2, 4);
+             }
+-            if (flagGet(0x179, 0)) {
++            if (mapHasFairyCamera()) { /* PORT: was flagGet(0x179) */
+                 sPauseIconList = found[0];
+                 hudPauseMenuSpawnIcon(hud, (s32)&gFairySprite, 0x3C, 0x5A, 1.0f, 2, 6);
+                 sPauseIconList = found[1];
+@@ -1385,9 +1385,10 @@ void hudPauseMenuRefreshTotals(void) {
+         gPauseCollectibleCounts[4] = (inv->companyCoins >> 1) & 1;
+         gPauseCollectibleCounts[6] = inv->companyCoins & 1;
+     }
+-    sPauseKongUnlocked[0] = 1;
++    /* PORT: a seed's kongs are items (mapKongOwned; DK too); was 1 and flagGet(D_807505B2[i - 1]) */
++    sPauseKongUnlocked[0] = (gRandoGame != NULL && (gRandoGame->features & RANDO_F_KONGS)) ? mapKongOwned(0) : 1;
+     for (i = 0; i < 4; i++) {
+-        D_80750531[i] = flagGet(D_807505B2[i - 1], 0);
++        D_80750531[i] = mapKongOwned(i + 1);
+     }
+     D_807FC838 = 1;
+ }
+diff --git a/src/global/CC800_player_setup.c b/src/global/CC800_player_setup.c
+index ffeeff8..99f9d68 100644
+--- a/src/global/CC800_player_setup.c
++++ b/src/global/CC800_player_setup.c
+@@ -893,7 +893,7 @@ void playerDebugMaxKongAbilities(s32 playerIndex, s32 unused1, s32 unused2) {
+     kongInv->weaponFlags = 7;
+     kongInv->instrumentFlags = 0xF;
+     kongInv->slamLevel = 3;
+-    kongInv->moveLevel = 3;
++    kongInv->moveLevel = (gRandoGame != NULL && (gRandoGame->features & RANDO_F_MOVES)) ? 7 : 3; /* PORT: a seed's specials are bits */
+     flagSet(0x179, 1, 0);
+     playerRefillConsumables(playerIndex);
+ }
+diff --git a/src/global/CEAE0_player_update.c b/src/global/CEAE0_player_update.c
+index c1adb0c..c189b39 100644
+--- a/src/global/CEAE0_player_update.c
++++ b/src/global/CEAE0_player_update.c
+@@ -355,7 +355,7 @@ void playerClearCarriedItemState(void) {
+ 
+ 
+ void playerCheckAndClearCarriedItem(void) {
+-    if (gActivePlayerState->chargeTimer != -1 && (flagGet(0x179, 0) == 0 || gCurrentActor->floorSlopeFactor != 0.0f || (gGlobalOverlayFlags & 0x800000) || slotQueueGetValue(5, gActivePlayerState->playerIndex) == 0)) {
++    if (gActivePlayerState->chargeTimer != -1 && (!mapHasShockwave() /* PORT: was flagGet(0x179) */ || gCurrentActor->floorSlopeFactor != 0.0f || (gGlobalOverlayFlags & 0x800000) || slotQueueGetValue(5, gActivePlayerState->playerIndex) == 0)) {
+         playerClearCarriedItemState();
+         gActivePlayerState->chargeTimer = -1;
+         return;
+@@ -490,7 +490,7 @@ static void playerPortDpadKongSwap(void) {
+     next = cur;
+     for (i = 0; i < 4; i++) {
+         next = (next + dir + 5) % 5;
+-        if (flagGet(mapGetConfigValue(0, next), 0)) {
++        if (mapKongOwned(next)) { /* PORT: was flagGet(mapGetConfigValue(0, next)) */
+             break;
+         }
+     }
+diff --git a/src/global/E4090_player_input.c b/src/global/E4090_player_input.c
+index b790b79..4aee5fe 100644
+--- a/src/global/E4090_player_input.c
++++ b/src/global/E4090_player_input.c
+@@ -1754,7 +1754,7 @@ void playerInputHandleAButtonState41(void) {
+ extern s32 gCurrentMap;
+ 
+ void playerInputCheckBButtonChargeCallback(void) {
+-    if ((gPlayerPadState[gCurrentPlayerIndex].pressedButtons & 0x8000) && (gPlayerInventoryTable[gCurrentPlayerIndex].kong[3].moveLevel >= 2) && (gCurrentMap != 0xE)) {
++    if ((gPlayerPadState[gCurrentPlayerIndex].pressedButtons & 0x8000) && mapSpecialMoveHeld(gPlayerInventoryTable[gCurrentPlayerIndex].kong[3].moveLevel, 2) /* PORT: seeds' special moves */ && (gCurrentMap != 0xE)) {
+         playerStateQueueCallback(9, 0, gCurrentPlayerIndex);
+         gActivePlayerState->jumpTimer = gScheduler.tickCount - 0x1E;
+     }
+@@ -2574,17 +2574,17 @@ void playerInputHandleBButtonSpecial(void) {
+         } else {
+             switch (gPlayerCharacterId[gCurrentPlayerIndex]) {
+                 case 2:
+-                    if (gPlayerInventoryTable[gCurrentPlayerIndex].kong[2].moveLevel > 0) {
++                    if (mapSpecialMoveHeld(gPlayerInventoryTable[gCurrentPlayerIndex].kong[2].moveLevel, 1)) { /* PORT */
+                         playerStateQueueCallback(0x25, 0, gCurrentPlayerIndex);
+                     }
+                     break;
+                 case 4:
+-                    if (gPlayerInventoryTable[gCurrentPlayerIndex].kong[4].moveLevel >= 2) {
++                    if (mapSpecialMoveHeld(gPlayerInventoryTable[gCurrentPlayerIndex].kong[4].moveLevel, 2)) { /* PORT */
+                         playerStateQueueCallback(0x26, 0, gCurrentPlayerIndex);
+                     }
+                     break;
+                 case 1:
+-                    if (gPlayerInventoryTable[gCurrentPlayerIndex].kong[1].moveLevel > 0) {
++                    if (mapSpecialMoveHeld(gPlayerInventoryTable[gCurrentPlayerIndex].kong[1].moveLevel, 1)) { /* PORT */
+                         gActivePlayerState->turnRate = 0x64;
+                         gCurrentActor->state = 0x2E;
+                         gCurrentActor->subState = 0;
+@@ -4200,7 +4200,7 @@ s32 playerInputPostUpdate(void) {
+ }
+ 
+ void playerInputTryEnterFairyCamera(s16 callbackId) {
+-    if (flagGet(0x179, 0)) {
++    if (mapHasFairyCamera()) { /* PORT: was flagGet(0x179): a seed's camera is an item of its own */
+         if (gPlayerPadState[gCurrentPlayerIndex].pressedButtons & 4) {
+             playerTryEnterViewMode(callbackId, 0xB, 0);
+         }
+diff --git a/src/global/F9450_grid_nodes.c b/src/global/F9450_grid_nodes.c
+index 92c9c12..5b12796 100644
+--- a/src/global/F9450_grid_nodes.c
++++ b/src/global/F9450_grid_nodes.c
+@@ -1104,9 +1104,10 @@ s32 kongUsesAbilityEnergy(s16 kong) {
+ 
+     result = 0;
+     if (kong < 5) {
+-        result = gPlayerInventoryTable[0].kong[kong].moveLevel >= gKongAbilityEnergyMoveLevel[kong];
++        /* PORT: seeds' special moves, and the Shockwave as an item of its own (was moveLevel >= and 0x179) */
++        result = mapSpecialMoveHeld(gPlayerInventoryTable[0].kong[kong].moveLevel, gKongAbilityEnergyMoveLevel[kong]);
+     }
+-    result |= flagGet(0x179, 0);
++    result |= mapHasShockwave();
+     return result;
+ }
+ 
+@@ -1133,7 +1134,7 @@ void gridTickPlayers(void) {
+     if (gGlobalOverlayFlags & 0x10000) {
+         delayedSpawnQueueTick();
+     }
+-    if (flagGet(0x179, 0) != 0) {
++    if (mapHasFairyCamera()) { /* PORT: was flagGet(0x179): film pickups */
+         globalFlagSet = 1;
+     }
+     if (kongUsesAbilityEnergy(gPlayerCharacterId[0]) != 0) {
+@@ -1492,6 +1493,7 @@ static void gridRandoArrive(u8 playerIndex, s16 modelType) {
+ /* receiving an item: what the counters and effects the file's derived holdings don't cover do */
+ void gridRandoGive(u8 playerIndex, const RandoItem *item) {
+     s32 i;
++    s32 refill = -1;
+ 
+     switch (item->type) {
+     case RANDO_ITEM_GB:
+@@ -1506,6 +1508,41 @@ void gridRandoGive(u8 playerIndex, const RandoItem *item) {
+     case RANDO_ITEM_JUNK:
+         playerAddHealthDelta(playerIndex, 1);
+         break;
++    case RANDO_ITEM_MOVE:
++        /* a move works at once: into the vanilla fields, and its ammo or energy filled as a purchase fills it */
++        portRandoInventoryDirty();
++        mapRandoRefreshMoves();
++        switch (item->level) {
++        case RANDO_MOVE_GUN:
++        case RANDO_MOVE_HOMING:
++        case RANDO_MOVE_SNIPER:
++        case RANDO_MOVE_BELT:
++            refill = 2;
++            break;
++        case RANDO_MOVE_INSTRUMENT:
++        case RANDO_MOVE_UPGRADE:
++            refill = 7;
++            break;
++        case RANDO_MOVE_FLAG:
++            refill = item->kong == RANDO_FLAGMOVE_ORANGES ? 4 : item->kong == RANDO_FLAGMOVE_CAMERA ? 6
++                   : item->kong == RANDO_FLAGMOVE_SHOCKWAVE ? 5 : -1;
++            break;
++        case RANDO_MOVE_CAMERA_SHOCKWAVE:
++            slotQueueAddValue(6, playerIndex, 0x270F);
++            refill = 5;
++            break;
++        default: /* the specials: some use crystal coconuts */
++            refill = 5;
++            break;
++        }
++        if (refill >= 0) {
++            slotQueueAddValue(refill, playerIndex, 0x270F);
++        }
++        portRandoAnnounce(item);
++        break;
++    case RANDO_ITEM_KONG:
++        portRandoAnnounce(item); /* playable at once: the tag barrels and the pause menu ask mapKongOwned */
++        break;
+     default:
+         break;
+     }
+diff --git a/src/global/FCCD0_slot_queue.c b/src/global/FCCD0_slot_queue.c
+index 486202c..dc1ff0a 100644
+--- a/src/global/FCCD0_slot_queue.c
++++ b/src/global/FCCD0_slot_queue.c
+@@ -518,7 +518,7 @@ u16 slotQueueGetMaxValue(s32 slot, s32 player) {
+         }
+         break;
+     case 6:
+-        if (flagGet(0x179, 0) != 0) {
++        if (mapHasFairyCamera()) { /* PORT: was flagGet(0x179) */
+             max = countBananaFairies() + 0xA;
+         } else {
+             max = 0;
+@@ -925,8 +925,8 @@ Gfx *slotQueueDrawPlayerLabels(s32 slot, SlotQueueNode *node, Gfx *gfx) {
+     y = y + 92.0;
+     for (i = 0; i != 5; i++) {
+         valid = 1;
+-        if (i > 0) {
+-            valid = flagGet(sPauseKongTables.unlockFlag[i], 0);
++        if (i > 0 || (gRandoGame != NULL && (gRandoGame->features & RANDO_F_KONGS))) {
++            valid = mapKongOwned(i); /* PORT: was flagGet(unlockFlag[i]); a seed's DK can be missing too */
+         }
+         if (valid != 0) {
+             if (i == active) {
+diff --git a/src/menu/1AF0_shop.c b/src/menu/1AF0_shop.c
+index 4794a52..a21e2df 100644
+--- a/src/menu/1AF0_shop.c
++++ b/src/menu/1AF0_shop.c
+@@ -114,6 +114,34 @@ s32 menuOtherKongHasUpgrade(MenuShopState *state, s32 bitOffset) {
+     return found;
+ }
+ 
++/* PORT: a seed with its moves shuffled stocks the shops itself (port/src/rando.c portRandoShopOffer): what this vendor
++ * sells the current kong in this level, any item, offered as item slot MENU_SHOP_RANDO_SLOT and named by the port */
++extern Actor *gCurrentActor;
++
++#define MENU_SHOP_RANDO_SLOT 5
++static char sShopRandoName[48];
++static char sShopRandoText[160];
++
++static s32 menuRandoShops(void) {
++    return gRandoGame != NULL && (gRandoGame->features & RANDO_F_MOVES);
++}
++
++static const RandoLocation *menuRandoShopSlot(s32 vendorActorType, s32 hubWorld) {
++    return portRandoShopOffer((vendorActorType - 0xBD) * 40 + gPlayerCharacterId[0] * 8 + hubWorld);
++}
++
++/* the vendor's text table (as menuFormatShopPurchaseText's textParam1) */
++static s32 menuRandoVendorText(void) {
++    switch (gCurrentActor->actorType) {
++    case 0xBD:
++        return 8;
++    case 0xBE:
++        return 7;
++    default:
++        return 9;
++    }
++}
++
+ const u16 gShopCrankyMoveTextIds[5][4] = {
+     { 0, 11, 15, 20 }, { 0, 12, 16, 21 }, { 0, 14, 19, 22 }, { 0, 13, 17, 23 }, { 0, 13, 18, 24 },
+ };
+@@ -190,7 +218,19 @@ extern PlayerStruct *gPlayerSlots;
+ 
+ void menuApplyPurchase(MenuShopState *state, u8 *inventory) {
+     s16 queueItemId = -1;
+-    u8 usedEnergyBefore = kongUsesAbilityEnergy(gPlayerCharacterId[0]);
++    u8 usedEnergyBefore;
++
++    if (state->itemSlot == MENU_SHOP_RANDO_SLOT) { /* PORT: a seed's slot: its item, the slot marked bought */
++        const RandoLocation *l = menuRandoShopSlot(gCurrentActor->actorType, state->hubWorld);
++
++        slotQueueAddValue(1, 0, -state->price);
++        if (l != NULL) {
++            portRandoShopBuy(l);
++        }
++        eepromSavePlayerData();
++        return;
++    }
++    usedEnergyBefore = kongUsesAbilityEnergy(gPlayerCharacterId[0]);
+ 
+     switch (state->itemSlot) {
+     case 2:
+@@ -257,6 +297,29 @@ void menuSelectNextShopOffer(MenuShopState *state, u8 *inventory, s32 firstVisit
+     }
+     count++;
+     state->hubWorld = mapGetHubWorldIndex(gCurrentWorldId, 0);
++    if (menuRandoShops()) { /* PORT: a seed's slot for this vendor, kong and level, or nothing for now */
++        const RandoLocation *l = menuRandoShopSlot(gCurrentActor->actorType, state->hubWorld);
++        char *c;
++
++        state->price = 0;
++        state->itemSlot = -1;
++        if (l != NULL) {
++            state->itemSlot = MENU_SHOP_RANDO_SLOT;
++            state->itemLevel = 0;
++            state->price = portRandoShopPrice(l);
++            portRandoItemName(&l->item, sShopRandoName, sizeof sShopRandoName);
++            for (c = sShopRandoName; *c != 0; c++) {
++                if (*c >= 'a' && *c <= 'z') {
++                    *c -= 'a' - 'A'; /* the game's fonts are capitals */
++                }
++            }
++        }
++        gTextNumberArg = state->price;
++        PORT_TRACE(PORT_TRACE_MAP, "rando: shop 0x%x kong %d level %d offers %s for %d", gCurrentActor->actorType,
++                   gPlayerCharacterId[0], state->hubWorld, l != NULL ? sShopRandoName : "nothing", state->price);
++        state->melonsBefore = gPlayerInventoryTable[0].melons;
++        return;
++    }
+     switch (gCurrentActor->actorType) {
+     case 0xBD:
+         tbl = gShopCrankyOffers;
+@@ -371,7 +434,7 @@ void menuFormatShopPurchaseText(MenuShopState *state, void *inventory, s32 hasSe
+             entry3 = 7;
+             entry6 = 0xC;
+             entry7 = 0xE;
+-            if (state->itemSlot >= 0) {
++            if (state->itemSlot >= 0 && state->itemSlot != MENU_SHOP_RANDO_SLOT) { /* PORT: not a seed's slot */
+                 otherSlotOwned = menuOtherKongHasUpgrade(state, 1);
+                 if (((u8 *)inventory)[state->itemSlot] & 1) {
+                     entry3 = 9;
+@@ -444,7 +507,7 @@ void menuFormatShopPurchaseText(MenuShopState *state, void *inventory, s32 hasSe
+             } else {
+                 entry2 = 3;
+                 funkyEntry3 = 4;
+-                if (state->itemSlot >= 0 && (((u8 *)inventory)[state->itemSlot] & 1)) {
++                if (state->itemSlot >= 0 && state->itemSlot != MENU_SHOP_RANDO_SLOT && (((u8 *)inventory)[state->itemSlot] & 1)) { /* PORT */
+                     entry2 = 5;
+                     funkyEntry3 = 6;
+                 }
+@@ -457,7 +520,17 @@ void menuFormatShopPurchaseText(MenuShopState *state, void *inventory, s32 hasSe
+         if (hasSecondAction != 0) {
+             resQueueAttachActor(gCurrentActor, textParam1, textLines[8]);
+         }
+-        resQueueAttachActor(gCurrentActor, textParam1, textLines[availability]);
++        if (state->itemSlot == MENU_SHOP_RANDO_SLOT && (availability & 3) >= 2) {
++            /* PORT: a seed's offer, by name; availability 2/6 affordable, 3/7 not */
++            _sprintf(sShopRandoText,
++                     (availability & 1) ? "I'VE GOT %s FOR YOU, ~, BUT IT COSTS @ COINS. COME BACK WHEN YOU HAVE THEM."
++                                        : "I'VE GOT %s FOR YOU, ~, AND IT'S YOURS FOR JUST @ COINS. DO YOU WANT IT?",
++                     sShopRandoName);
++            resSetPortText(sShopRandoText);
++            resQueueAttachActor(gCurrentActor, textParam1, RES_PORT_TEXT);
++        } else {
++            resQueueAttachActor(gCurrentActor, textParam1, textLines[availability]);
++        }
+         if (availability == 2 || availability == 3 || availability == 6 || availability == 7) {
+             slotQueueInit(0);
+             slotQueueUpdate(1, 1, 0);
+@@ -545,6 +618,7 @@ void menuUpdateShopPurchaseStep(MenuShopState *state, u8 *inventory) {
+             switch (state->itemSlot) {
+             case 0:
+             case 1:
++            case MENU_SHOP_RANDO_SLOT: /* PORT: a seed's item is a potion too */
+                 playerStateQueueCallback(0x52, 0, 0);
+                 gGlobalPauseFlags &= ~0x10030;
+                 gPlayerSlots->actor->flags |= 0x40000000;
+@@ -615,6 +689,12 @@ void menuUpdateShopDialogueStep(MenuShopState *state, void *inventory, s32 flagI
+             textParam2 = -1;
+             currentActorClearFlag();
+             switch (state->itemSlot) {
++            case MENU_SHOP_RANDO_SLOT: /* PORT: a seed's item, by name */
++                _sprintf(sShopRandoText, "THERE YOU GO, ~: %s!", sShopRandoName);
++                resSetPortText(sShopRandoText);
++                textParam1 = menuRandoVendorText();
++                textParam2 = RES_PORT_TEXT;
++                break;
+             case 0:
+                 textParam2 = gShopCrankyMoveTextIds[gPlayerCharacterId[0]][((u8 *)inventory)[state->itemSlot]];
+             case 1:
+@@ -1022,6 +1102,9 @@ void menuUpdateTransformedWidgets(void) {
+                     textIds.id[0] = 0x32;
+                 }
+             }
++            if (st->itemSlot == MENU_SHOP_RANDO_SLOT) { /* PORT: a seed's item, by name */
++                widget->timer = 0x82;
++            }
+             for (i = 0; i < 2; i++) {
+                 if (textIds.id[i] >= 0) {
+                     widget->text[i] = textTableGetString(0x27, textIds.id[i], 0);
+@@ -1029,6 +1112,9 @@ void menuUpdateTransformedWidgets(void) {
+                     widget->text[i] = NULL;
+                 }
+             }
++            if (st->itemSlot == MENU_SHOP_RANDO_SLOT) {
++                widget->text[0] = (u8 *)sShopRandoName;
++            }
+         }
+         if (widget->timer != 0) {
+             widget->timer--;
+diff --git a/src/menu/3E10_screens.c b/src/menu/3E10_screens.c
+index ea7ee4f..18fc2c5 100644
+--- a/src/menu/3E10_screens.c
++++ b/src/menu/3E10_screens.c
+@@ -705,10 +705,8 @@ extern u32 gPlayTimeBaseSeconds;
+ void menuInitFileSummary(Actor *actor, s32 unused) {
+     MenuScreenState *state = actor->customState;
+     KongInventory *row = gPlayerInventoryTable[0].kong;
+-    s16 *flagIds;
+     s32 pad;
+     u32 expected;
+-    u8 flag;
+     u32 ioVal;
+     s32 i;
+     s32 k;
+@@ -719,10 +717,10 @@ void menuInitFileSummary(Actor *actor, s32 unused) {
+     menuSpawnUiElementEffect(state, &gEffectSpriteGoldenBanana, 0x76, 0x91, 0.6f, 2, 9);
+     sMenuSummaryTextY = 1600.0f;
+     eepromLoadPlayerData(sMenuSelectedFile, 0);
+-    sMenuKongUnlocked[0] = 1;
+-    for (i = 1, flagIds = &sPauseKongTables.unlockFlag[2]; i < 5; i++, flagIds++) {
+-        flag = flagGet(flagIds[-1], 0);
+-        sMenuKongUnlocked[i] = flag;
++    /* PORT: a seed's kongs are items (mapKongOwned; DK too); was 1 and the unlock flags */
++    sMenuKongUnlocked[0] = (gRandoGame != NULL && (gRandoGame->features & RANDO_F_KONGS)) ? mapKongOwned(0) : 1;
++    for (i = 1; i < 5; i++) {
++        sMenuKongUnlocked[i] = mapKongOwned(i);
+     }
+     for (i = 0; i < 5; i++) {
+         menuSpawnUiElementEffect(state, sMenuKongUnlocked[i] != 0 ? gKongIconSprites[i] : &gEffectSpriteQuestionMark, i, i, 0.8f, 2, 0xF);
