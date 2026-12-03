@@ -301,6 +301,7 @@ int main(int argc, char **argv) {
     int qsLoaded = 0;
     const char *resume = NULL;
     u32 resumeAgainAt = 0;
+    int resumeAgainSlot = -1;
     int progress = 0, randoDump = 0;
     const char *rando = NULL;
     u32 pokeAt = 0, coinsAt = 0, warpAt = 0;
@@ -327,7 +328,11 @@ int main(int argc, char **argv) {
             resume = argv[++a];
         } else if (strcmp(argv[a], "--resume-again") == 0 && a + 1 < argc) {
             /* frame: the --resume point once more, the file reloaded from the saved EEPROM (save/load tests) */
-            resumeAgainAt = (u32)strtoul(argv[++a], NULL, 0);
+            char *end;
+            resumeAgainAt = (u32)strtoul(argv[++a], &end, 0);
+            if (*end == ':') {
+                resumeAgainSlot = atoi(end + 1); /* F:slot: another file */
+            }
         } else if (strcmp(argv[a], "--drawdist") == 0 && a + 1 < argc) {
             setDrawDistance(atof(argv[++a]));
         } else if (strcmp(argv[a], "--audio-rate") == 0 && a + 1 < argc) {
@@ -364,7 +369,7 @@ int main(int argc, char **argv) {
     }
     if (rom == NULL || !port_node_load_rom(rom)) {
         printf("usage: dk64_headless --rom <dk64-us.z64> [--frames N] [--input file] [--lax] [--trace mask] "
-               "[--qs-save F --qs-load G] [--resume slot,kong,map,exit,hasPos,x,y,z,yaw [--resume-again F]] [--drawdist K] "
+               "[--qs-save F --qs-load G] [--resume slot,kong,map,exit,hasPos,x,y,z,yaw [--resume-again F[:slot]]] [--drawdist K] "
                "[--audio-rate 22050|44100] [--hrtf 0|1] [--disco-chunky 0|1] [--fb-hash] [--progress] "
                "[--rando seed.bin [--rando-dump] [--rando-poke frame:flag[:spawn]] [--rando-coins frame:n] [--rando-warp frame:map:exit]]\n");
         return 2;
@@ -408,7 +413,7 @@ int main(int argc, char **argv) {
             pokeAt = 0;
         }
         if (resume != NULL && resumeAgainAt != 0 && i + 1 == resumeAgainAt) {
-            port_resume_request(rs, rk, rm, re, rp, rx, ry, rz, ryaw);
+            port_resume_request(resumeAgainSlot >= 0 ? resumeAgainSlot : rs, rk, rm, re, rp, rx, ry, rz, ryaw);
             resumeAgainAt = 0;
         }
         if (coinsAt != 0 && i + 1 == coinsAt) {

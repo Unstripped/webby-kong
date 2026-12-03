@@ -46,7 +46,7 @@ tasks, map, mode, overlay, audio peak, last error, actor count, player position)
 | `--trace MASK` | Print game trace events (`PORT_TRACE`): 1 = map transitions, 2 = camera paths, 4 = actor spawns |
 | `--qs-save F --qs-load G` | Snapshot after frame F, restore it after frame G and replay from F |
 | `--resume slot,kong,map,exit,hasPos,x,y,z,yaw` | Boot straight into a map at a position |
-| `--resume-again F` | At frame F, the `--resume` point again: the file is reloaded from the saved EEPROM |
+| `--resume-again F[:slot]` | At frame F, the `--resume` point again (in file `slot`, if given): the file is reloaded from the saved EEPROM |
 | `--drawdist K` | Draw/spawn distance factor 1..16 (default 4; 1 = N64) |
 | `--audio-rate 22050\|44100` | Synthesizer rate (default 22050 = N64) |
 | `--hrtf 0\|1` | 3D sound for positional effects (default 0; on changes only audio, never game state) |

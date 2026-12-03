@@ -6,10 +6,18 @@ Subject: [PATCH] port: a seed file's counters survive sector repairs; resume
 
 
 diff --git a/src/global/104F0_eeprom.c b/src/global/104F0_eeprom.c
-index e2e7a1f..770418b 100644
+index e2e7a1f..c4fa190 100644
 --- a/src/global/104F0_eeprom.c
 +++ b/src/global/104F0_eeprom.c
-@@ -451,7 +451,6 @@ int save;
+@@ -73,6 +73,7 @@ u32 sCrc32Table[256] = {
+ const u8 *gSaveSignature = D_80757020; // save-signature string "7.2"
+ s8 gEepromWriteInProgress = 0;
+ u8 gEepromCurrentSlot = 0;
++static u8 sPortStaleSlots; /* PORT: files whose sector eepromPortFindFileSectors found holds no save of theirs */
+ s8 gEepromLoaded = 0;
+ void (*sEepromCommandHandlers[4])(void) = { eepromReadAllSectors, eepromSaveRecordsAll, eepromSaveRecordsOffset, eepromValidateSaveSlots };
+ s8 gEepromInitDone = 0;
+@@ -451,7 +452,6 @@ int save;
      dst += sector * size;
      gEepromCurrentSlot = slotId;
      bzero(dst, size);
@@ -17,7 +25,7 @@ index e2e7a1f..770418b 100644
      eepromSetField(0xC, 0, 0, slot, 1);
      eepromSetField(0xF, 0, 0, slot, slotId);
      if (save != 0) {
-@@ -464,6 +463,9 @@ void eepromSetCurrentSlot(u8 slotId, s32 save) {
+@@ -464,6 +464,9 @@ void eepromSetCurrentSlot(u8 slotId, s32 save) {
  
      gEepromCurrentSlot = slot;
      eepromClearSlotData(slot, 0);
@@ -27,7 +35,15 @@ index e2e7a1f..770418b 100644
      if (eepromGetField(0xF, 0, 0, 3) == slotId) {
          eepromClearSlotData(3, 0);
      }
-@@ -636,6 +638,54 @@ void eepromValidateSaveSlots(void) {
+@@ -549,6 +552,7 @@ void eepromValidateSaveSlots(void) {
+     u8 version;
+ 
+     failed = 0;
++    sPortStaleSlots = 0; /* PORT: validation clears the sectors eepromPortFindFileSectors would have flagged */
+     memcpy(sEepromSlotBuffer, sEepromImage, 0x800);
+     for (i = 0; i < 4; i++) {
+         gEepromSectorSlot[i] = i;
+@@ -636,6 +640,63 @@ void eepromValidateSaveSlots(void) {
  }
  
  
@@ -43,6 +59,7 @@ index e2e7a1f..770418b 100644
 +    s32 hit;
 +
 +    memcpy(sEepromSlotBuffer, sEepromImage, 0x800);
++    sPortStaleSlots = 0;
 +    for (i = 0; i < 4; i++) {
 +        gEepromSectorSlot[i] = i;
 +        order[i] = 0xFF;
@@ -69,20 +86,28 @@ index e2e7a1f..770418b 100644
 +        }
 +        for (j = 0; j < 4 && !hit; j++) {
 +            if (order[j] == 0xFF) {
++                /* a file without a save gets a free sector, which may hold another file's older copy or bad data:
++                 * eepromLoadPlayerData reads it as empty (validation clears such sectors in the menu's buffer) */
 +                order[j] = i;
 +                hit = 1;
++                sPortStaleSlots |= 1 << i;
 +            }
 +        }
 +    }
 +    for (i = 0; i < 4; i++) {
 +        gEepromSectorSlot[i] = order[i];
 +    }
++    for (i = 0; i < 4; i++) {
++        if (sPortStaleSlots & (1 << i)) {
++            eepromClearSlotData((u8)i, 0); /* the buffer only, for the new-file check before the load */
++        }
++    }
 +}
 +
  void eepromResetAllSlots(void) {
      s32 pad;
      s32 slot;
-@@ -650,6 +700,7 @@ void eepromResetAllSlots(void) {
+@@ -650,6 +711,7 @@ void eepromResetAllSlots(void) {
      bzero(sEepromSlotBuffer, 0x800);
      eepromResetGlobalData();
      for (i = 0; i != 4; i++) {
@@ -90,8 +115,15 @@ index e2e7a1f..770418b 100644
          eepromClearSlotData((u8)i, i == 3);
      }
      gEepromCurrentSlot = slot;
-@@ -821,6 +872,7 @@ void eepromLoadPlayerData(u8 slot, s32 fromCopy) {
+@@ -819,8 +881,14 @@ void eepromLoadPlayerData(u8 slot, s32 fromCopy) {
+     memcpy(sEepromSlotBuffer, sEepromImage, 0x800);
+     gEepromCurrentSlot = slot;
      gPlayerCharacterId[0] = 0;
++    /* PORT: a file the resume found no save for starts empty, whatever its sector held (eepromPortFindFileSectors) */
++    if (sPortStaleSlots & (1 << slot)) {
++        sPortStaleSlots &= ~(1 << slot);
++        eepromClearSlotData(slot & 0xFF, 0);
++    }
      if (eepromGetField(0xD, 0, 0, slot) == 0) {
          eepromClearSlotData(slot & 0xFF, 0);  // ORIG: the target re-masks the u8 slot for this unprototyped (K&R) call, andi a0,s5,0xff at 0x24e0
 +        portRandoEepromClearSlot(sEepromSlotBuffer, slot); /* PORT: a new file's seed counters (port/src/rando.c) */
