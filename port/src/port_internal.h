@@ -102,6 +102,7 @@ void portOverlayInit(void);
 const char *port_debug_stats(void);
 const char *port_level_progress(void); /* progress.c */
 const char *port_save_summary(void); /* progress.c */
+const char *port_rando_state(void); /* rando.c */
 extern u16 gPortHeadlessButtons;
 extern int gPortAssetStrict;
 extern int gPortAssetTrace;
@@ -133,6 +134,8 @@ void portDebugQsRanges(QsSink *out);
 void portOverlayQsRanges(QsSink *out);
 void gfxTmemQsRanges(QsSink *out);
 void gfxBackendQsRanges(QsSink *out);
+void portRandoQsRanges(QsSink *out);
+int portRandoLoadFile(const char *path); /* rando.c, headless --rando */
 void gfxBackendQsRestored(void);
 int portThreadsQsEncode(void);
 void portThreadsQsRestoreLive(void);

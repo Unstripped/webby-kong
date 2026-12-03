@@ -233,6 +233,39 @@ class SaveServerTest(unittest.TestCase):
         ids = [s["id"] for s in json.loads(self.call("GET", saves.API)[1])["saves"]]
         self.assertEqual(ids, [self.save, second, third])
 
+    SEED = {"lanky": "x" * 300_000, "fingerprint": "ab" * 32, "hash": "09317", "version": "6.0.34"}
+
+    def test_a_randomizer_save_keeps_its_seed(self):
+        resp, data = self.call_json("POST", saves.API, {"name": "Rando", "seed": self.SEED})
+        self.assertEqual(resp.status, 201, data)
+        save = json.loads(data)["save"]
+        self.assertEqual(save["seed"], {"fingerprint": "ab" * 32, "hash": "09317", "version": "6.0.34"})
+        resp, data = self.call("GET", f"{saves.API}/{save['id']}/seed")
+        self.assertEqual((resp.status, data.decode()), (200, self.SEED["lanky"]))
+        listed = json.loads(self.call("GET", saves.API)[1])["saves"]  # newest first: neither was played
+        self.assertEqual([s["seed"] is not None for s in listed], [True, False])
+        self.assertNotIn("lanky", listed[0]["seed"])
+        # a newer page compiles the same seed to another fingerprint and rebinds the save to it
+        resp, data = self.call_json("PUT", f"{saves.API}/{save['id']}/seed", {"fingerprint": "cd" * 32})
+        self.assertEqual((resp.status, json.loads(data)["save"]["seed"]["fingerprint"]), (200, "cd" * 32))
+        self.assertEqual(self.call("DELETE", f"{saves.API}/{save['id']}")[0].status, 204)
+        with contextlib.closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute("select count(*) from seeds").fetchone()[0], 0)
+
+    def test_a_plain_save_has_no_seed_and_bad_seeds_create_nothing(self):
+        self.assertIsNone(self.get_save(self.save)["seed"])
+        resp, data = self.call("GET", f"{saves.API}/{self.save}/seed")
+        self.assertEqual((resp.status, json.loads(data)["error"]), (404, "no_seed"))
+        resp, data = self.call_json("PUT", f"{saves.API}/{self.save}/seed", {"fingerprint": "ab" * 32})
+        self.assertEqual((resp.status, json.loads(data)["error"]), (400, "no_seed"))
+        for bad in (dict(self.SEED, lanky=""), dict(self.SEED, fingerprint="AB" * 32), dict(self.SEED, hash=""),
+                    dict(self.SEED, version=None), "seed"):
+            resp, data = self.call_json("POST", saves.API, {"seed": bad})
+            self.assertEqual((resp.status, json.loads(data)["error"]), (400, "seed_invalid"), bad)
+        resp, data = self.call_json("POST", saves.API, {"name": "x" * 5000})
+        self.assertEqual((resp.status, json.loads(data)["error"]), (400, "name_invalid"))
+        self.assertEqual([s["id"] for s in json.loads(self.call("GET", saves.API)[1])["saves"]], [self.save])
+
 
 class LegacyDatabaseTest(unittest.TestCase):
     """A database from before save games had one shared history: it becomes the save "Save 1"."""

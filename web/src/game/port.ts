@@ -58,7 +58,10 @@ export type PortExport =
   | 'port_texdump_set'
   | 'port_texdump_take'
   | 'port_texdump_free'
-  | 'port_texdump_dropped';
+  | 'port_texdump_dropped'
+  | 'port_rando_buffer'
+  | 'port_rando_commit'
+  | 'port_rando_state';
 
 type CType = 'number' | 'string' | null;
 
@@ -70,6 +73,7 @@ export interface EmscriptenFS {
   writeFile(path: string, data: Uint8Array | string): void;
   stat(path: string): { mtime: Date };
   utime(path: string, atime: number, mtime: number): void;
+  rename(from: string, to: string): void;
   analyzePath(path: string): { exists: boolean };
 }
 

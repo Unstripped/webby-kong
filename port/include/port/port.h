@@ -183,4 +183,41 @@ s32 portSpatialPan(void *voice, s32 pan);   /* 0x40 for a voice rendered binaura
 void portSpatialVoiceStart(void *pvoice);   /* a physical voice starts a new sound: its filter history resets */
 u32 portSpatialEnvmix(void *pvoice, void *voice, s32 *retarget); /* END command word, 0: plain envmixer */
 
+/* ---- DK64-Randomizer seeds (port/src/rando.c; web/src/game/rando/; the randomizer patches) ---- */
+#include "port/rando.h"
+extern const RandoGame *gRandoGame; /* NULL: no seed loaded (vanilla) */
+const RandoLocation *portRandoLocationByFlag(s32 flag);
+const RandoLocation *portRandoLocationByObject(s32 map, s32 objectId);
+const RandoLocation *portRandoLocations(u32 *count);
+const RandoItem *portRandoStartItems(u32 *count);
+const u32 *portRandoFingerprint(void); /* first 16 bytes of the block's SHA-256, as 4 big-endian words */
+const u8 *portRandoHash(void);         /* the seed's display hash digits */
+const RandoInventory *portRandoInventory(void); /* the file's shuffled items, derived from its checked locations */
+void portRandoInventoryDirty(void);    /* a location flag changed, or another file's flags were loaded */
+s32 portRandoLocationChecked(const RandoLocation *l);
+/* the EEPROM image's seed area (src/global/104F0_eeprom.c; eeprom: sEepromSlotBuffer) */
+u32 portRandoEepromTailStart(void);    /* first byte of it; 0x800 without a seed */
+s32 portRandoEepromBind(u8 *eeprom, u32 usedEnd); /* 1: newly marked as the seed's */
+void portRandoEepromClearSlot(u8 *eeprom, s32 slot);
+u32 portRandoGbHigh(u8 *eeprom, s32 slot, s32 kong, s32 world);
+void portRandoSetGbHigh(u8 *eeprom, s32 slot, s32 kong, s32 world, u32 high);
+void portRandoFlagSet(s32 flag, s32 was, s32 now); /* src/global/135D30_flags.c flagSet, bank 0: gives the item */
+s32 portRandoShuffled(u32 bit);                      /* RANDO_SHUF_*: the seed moves this type's items */
+s32 portRandoLocationItemType(s32 flag);             /* RANDO_ITEM_* at the location of `flag`; -1: no location */
+s32 portRandoItemModel(const RandoItem *it);         /* setup object model that shows it; -1: none */
+s32 portRandoItemActor(const RandoItem *it);         /* pickup actor that shows it; 0: none */
+void portRandoObjectModel(s32 map, s32 objectId, s16 *modelType, f32 *scale); /* a setup object's shown item */
+/* game side (src/global/3C10_map_transition.c) */
+void mapRandoApplyGoals(void);                       /* the seed's B. Locker and Troff 'n' Scoff counts */
+void mapRandoApplyMoves(const RandoInventory *inv);  /* moves into the vanilla inventory fields and flags */
+void mapRandoNewFile(void);                          /* a never-saved file's starting state */
+s32 mapRandoObjects(s32 *out, s32 max);              /* the map's seed-location objects: id, model, x, y, z */
+void mapRandoDebugReward(s32 flag, s32 spawn);       /* headless --rando-poke: a location's reward without playing */
+void portRandoPoke(s32 flag, s32 spawn);             /* headless: queue one for the game thread */
+s32 portRandoTakePoke(s32 *spawn);                   /* src/global/450_main_loop.c: the queued flag, -1 if none */
+/* src/global/F9450_grid_nodes.c: what receiving an item does (the counters and effects it isn't derived for) */
+void gridRandoGive(u8 playerIndex, const RandoItem *item);
+s32 flagMapObjectLookup(s32 map, s32 id);            /* src/global/135D30_flags.c gMapObjectFlags; -1: none */
+s32 flagLookupForMapObject(s16 map, s16 id, s32 *found); /* what flagSetForMapObject would set */
+
 #endif

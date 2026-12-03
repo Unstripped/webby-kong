@@ -1,22 +1,36 @@
 // Loads the user's ROM (drop zone, ?rom= or /api/rom), verifies it, and starts the wasm port. The ROM stays in a JS
-// Uint8Array.
+// Uint8Array. A DK64-Randomizer .lanky dropped before the ROM makes the start a randomizer save (rando/play.ts).
 import * as dbg from './debug/api';
 import { loadDk64 } from './emscripten';
 import * as menu from './menu/control';
 import { setModule, type Dk64Module } from './port';
 import * as qs from './quicksave';
+import * as rando from './rando/play';
 import * as report from './report';
-import { accepting, over, removeDrop, setDrop, setOver } from './romdrop';
+import { accepting, ask, over, removeDrop, seedLabel, setDrop, setOver } from './romdrop';
 import * as saves from './saves';
 import * as settings from './settings';
 import * as texpacks from './texpacks/packs';
 import * as touch from './touch/pad';
+import { toast } from './ui/toast';
 
 const ROM_SHA1 = 'cf806ff2603640a748fca5026ded28802f1f4a50';
 let started = false;
 let idle: [string, string] = ['INSERT CARTRIDGE', 'Drop your DK64 ROM or click'];
+// a dropped seed the next start makes a save of (null after "Play without it")
+let pendingSeed: rando.ActiveSeed | null = null;
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function seedFailed(err: rando.SeedRejected, state: 'error' | 'failed'): void {
+  const many = err.problems.length > 1;
+  setDrop(
+    state,
+    'SEED NOT SUPPORTED',
+    many ? err.problems.length + ' settings webby-kong does not play yet' : err.problems[0]!,
+    many ? err.message : undefined,
+  );
+}
 
 // z64 (big-endian) is native; v64 swaps 16-bit, n64 swaps 32-bit.
 export function normalizeRom(bytes: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> | null {
@@ -48,6 +62,91 @@ export async function sha1Hex(bytes: BufferSource): Promise<string> {
   return Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+// A dropped seed: a new save on the save server (?save=<id>, which select() then picks), or without the server this
+// tab's seed.
+async function adoptSeed(seed: rando.ActiveSeed): Promise<void> {
+  pendingSeed = null;
+  const save = await saves.createSeedSave(rando.saveSeed(seed));
+  if (save) {
+    rando.clearOffline();
+    const u = new URL(location.href);
+    u.searchParams.set('save', String(save.id));
+    history.replaceState(null, '', u.href);
+  } else {
+    rando.setOffline(seed);
+  }
+}
+
+// Before main reads the EEPROM file: it must be this seed's save (or no seed's, without a seed). false: the start
+// stops (the page moves to another save, or cannot start).
+async function bindSave(m: Dk64Module, seed: rando.ActiveSeed | null): Promise<boolean> {
+  const fingerprint = seed ? seed.info.compiled.fingerprint : null;
+  const bytes = saves.localBytes(m.FS);
+  const save = saves.currentSave();
+  const verdict = rando.binding(bytes, fingerprint);
+  if (verdict === 'seed-only') {
+    setDrop('failed', 'RANDOMIZER SAVE', 'This save holds a randomizer seed\u2019s game; play it from that seed\u2019s save.');
+    return false;
+  }
+  if (!seed || !fingerprint) return true;
+  const recordStale = !!(save && save.seed && save.seed.fingerprint !== fingerprint);
+  if (verdict === 'ok' && !recordStale) return true;
+  if (verdict === 'ok' && bytes === null) {
+    await saves.rebindSeed(fingerprint); // nothing saved yet: the record alone names the old compile
+    return true;
+  }
+  const NEW = 'Start a new save';
+  const CONTINUE = 'Continue this save';
+  const choice =
+    verdict === 'not-seed'
+      ? await ask('NOT A SEED SAVE', 'This save holds a game played without the seed.', [NEW])
+      : await ask(
+          'SEED UPDATED',
+          'This save was started with an older webby-kong version of the seed. Continue it, or start over.',
+          [CONTINUE, NEW],
+        );
+  setDrop('loading', 'STARTING…', 'Donkey Kong 64 (USA)');
+  if (choice === CONTINUE && bytes) {
+    await saves.writeBeforeStart(m.FS, rando.remark(bytes, fingerprint));
+    await saves.rebindSeed(fingerprint);
+    return true;
+  }
+  if (save) {
+    const name = save.name ? (save.name + ' (new)').slice(0, 40) : undefined;
+    const fresh = await saves.createSeedSave(rando.saveSeed(seed), name);
+    if (!fresh) throw new Error('the save server is unavailable');
+    const u = new URL(location.href);
+    u.searchParams.set('save', String(fresh.id));
+    location.replace(u.href);
+    return false;
+  }
+  await saves.setAsideBeforeStart(m.FS);
+  return true;
+}
+
+// a .lanky dropped or picked before the ROM: checked now, played by the next start
+async function chooseSeed(file: File): Promise<void> {
+  setDrop('loading', 'READING SEED…', file.name);
+  try {
+    pendingSeed = await rando.activate(await file.text());
+  } catch (err) {
+    pendingSeed = null;
+    seedLabel.value = null;
+    if (err instanceof rando.SeedRejected) seedFailed(err, 'error');
+    else setDrop('error', 'SEED UNREADABLE', errorMessage(err));
+    return;
+  }
+  seedLabel.value = rando.hashLabel(pendingSeed.info.compiled.hash) + ' (' + pendingSeed.info.lanky.version + ')';
+  setDrop('idle', ...idle);
+}
+
+// the drop zone's "Play without it"
+export function clearSeed(): void {
+  pendingSeed = null;
+  seedLabel.value = null;
+  rando.clearOffline();
+}
+
 export async function start(romBytes: ArrayBuffer): Promise<void> {
   if (started) return;
   setDrop('loading', 'CHECKING ROM…', '');
@@ -58,11 +157,22 @@ export async function start(romBytes: ArrayBuffer): Promise<void> {
   }
   started = true;
   setDrop('loading', 'STARTING…', 'Donkey Kong 64 (USA)');
-  // saves.ts: which save game this page plays (?save=<id>); its EEPROM file is passed as --save-file below
+  // saves.ts: which save game this page plays (?save=<id>); its EEPROM file is passed as --save-file below.
+  // rando/play.ts: the seed it plays: a dropped seed becomes a new save (or, without the server, this tab's seed)
+  let seed: rando.ActiveSeed | null = null;
   try {
-    await saves.select();
+    if (pendingSeed) await adoptSeed(pendingSeed);
+    rando.deactivate(); // the seed comes from the save (or this tab) alone
+    const save = await saves.select();
+    if (save) {
+      if (save.seed) seed = await rando.activate(await saves.seedText(save));
+    } else {
+      const text = rando.offlineText();
+      if (text) seed = await rando.activate(text);
+    }
   } catch (err) {
-    setDrop('failed', 'START FAILED', errorMessage(err));
+    if (err instanceof rando.SeedRejected) seedFailed(err, 'failed');
+    else setDrop('failed', 'START FAILED', errorMessage(err));
     return;
   }
   let module: Dk64Module;
@@ -109,7 +219,9 @@ export async function start(romBytes: ArrayBuffer): Promise<void> {
         report.crashed('Aborted(' + String(what) + ')', new Error().stack);
       },
     });
-    module.portBuildId = buildId;
+    module.portBuildId = buildId + rando.buildIdSuffix();
+    if (!(await bindSave(module, seed))) return;
+    rando.install(module);
   } catch (err) {
     setDrop('failed', 'START FAILED', errorMessage(err));
     return;
@@ -119,6 +231,7 @@ export async function start(romBytes: ArrayBuffer): Promise<void> {
   window.Module = module;
   dbg.moduleReady(); // before callMain: applies the saved trace mask from boot
   module.callMain([...settings.args(), '--save-file', saves.path()]);
+  if (seed) toast('Randomizer seed ' + rando.hashLabel(seed.info.compiled.hash));
   settings.started();
   qs.started().catch((err) => console.warn('quicksave resume failed', err));
   touch.started();
@@ -131,7 +244,8 @@ export async function start(romBytes: ArrayBuffer): Promise<void> {
 }
 
 export async function loadFile(file: File): Promise<void> {
-  await start(await file.arrayBuffer());
+  if (/\.lanky$/i.test(file.name)) await chooseSeed(file);
+  else await start(await file.arrayBuffer());
 }
 
 // A file dragged anywhere over the page goes to the drop zone. Every file drag is preventDefault'ed, also once the

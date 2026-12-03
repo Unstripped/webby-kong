@@ -37,6 +37,7 @@ export interface Save {
   created_at: string;
   played_at: string;
   summary: SaveSummary | null;
+  seed: { fingerprint: string; hash: string; version: string } | null; // a randomizer save (rando/play.ts)
 }
 
 export interface Player {

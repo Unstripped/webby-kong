@@ -290,7 +290,10 @@ int main(int argc, char **argv) {
     u32 qsAt = 0, qsLoadAt = 0;
     int qsLoaded = 0;
     const char *resume = NULL;
-    int progress = 0;
+    int progress = 0, randoDump = 0;
+    const char *rando = NULL;
+    u32 pokeAt = 0;
+    int pokeFlag = -1, pokeSpawn = 0;
     for (a = 1; a < argc; a++) {
         if (strcmp(argv[a], "--rom") == 0 && a + 1 < argc) {
             rom = argv[++a];
@@ -323,12 +326,26 @@ int main(int argc, char **argv) {
             portGfxFbHashLog(1);
         } else if (strcmp(argv[a], "--progress") == 0) {
             progress = 1;
+        } else if (strcmp(argv[a], "--rando") == 0 && a + 1 < argc) {
+            rando = argv[++a];
+        } else if (strcmp(argv[a], "--rando-dump") == 0) {
+            randoDump = 1;
+        } else if (strcmp(argv[a], "--rando-poke") == 0 && a + 1 < argc) {
+            /* frame:flag[:spawn]: the seed location's reward at that frame (mapRandoDebugReward) */
+            if (sscanf(argv[++a], "%u:%i:%d", &pokeAt, &pokeFlag, &pokeSpawn) < 2) {
+                portAbort("PORT: bad --rando-poke %s", argv[a]);
+            }
         }
     }
     if (rom == NULL || !port_node_load_rom(rom)) {
         printf("usage: dk64_headless --rom <dk64-us.z64> [--frames N] [--input file] [--lax] [--trace mask] "
                "[--qs-save F --qs-load G] [--resume slot,kong,map,exit,hasPos,x,y,z,yaw] [--drawdist K] "
-               "[--audio-rate 22050|44100] [--hrtf 0|1] [--disco-chunky 0|1] [--fb-hash] [--progress]\n");
+               "[--audio-rate 22050|44100] [--hrtf 0|1] [--disco-chunky 0|1] [--fb-hash] [--progress] "
+               "[--rando seed.bin [--rando-dump] [--rando-poke frame:flag[:spawn]]]\n");
+        return 2;
+    }
+    if (rando != NULL && !portRandoLoadFile(rando)) {
+        printf("PORT: --rando %s is not a seed block (tools/rando.mjs compiles one)\n", rando);
         return 2;
     }
     if (input != NULL) {
@@ -359,6 +376,9 @@ int main(int argc, char **argv) {
             printf("frame %u %s\n", i + 1, port_debug_stats());
             fflush(stdout);
         }
+        if (pokeAt != 0 && i + 1 == pokeAt) {
+            portRandoPoke(pokeFlag, pokeSpawn);
+        }
         if (qsAt != 0 && i + 1 == qsAt) {
             if (!port_qs_save_begin()) {
                 portAbort("PORT: qs save failed");
@@ -387,6 +407,10 @@ int main(int argc, char **argv) {
     if (progress) {
         printf("progress %s\n", port_level_progress());
         printf("summary %s\n", port_save_summary());
+        fflush(stdout);
+    }
+    if (randoDump) {
+        printf("rando %s\n", port_rando_state());
         fflush(stdout);
     }
     return 0;

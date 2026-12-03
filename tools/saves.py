@@ -6,8 +6,10 @@ owner (user_id NULL), whose saves the owner account adopts when the gate comes o
 save answers 404 exactly like a missing one.
 
   GET    /api/saves                 {"saves": [save...] (most recently played first), "dashboard": bool}
-  POST   /api/saves                 {"name"?, "eeprom"?} -> 201 {"save"}; no name -> "Save N"; eeprom (base64 of 2048
-                                    bytes) becomes the save's first version (mtime = now)
+  POST   /api/saves                 {"name"?, "eeprom"?, "seed"?} -> 201 {"save"}; no name -> "Save N"; eeprom (base64 of
+                                    2048 bytes) becomes the save's first version (mtime = now); seed = {"lanky": the
+                                    DK64-Randomizer .lanky text, "fingerprint": 64 hex digits, "hash", "version"} makes
+                                    it a randomizer save (the page compiles the seed and computes the fingerprint)
   GET    /api/saves/<id>            {"save", "dashboard"}
   PATCH  /api/saves/<id>            {"name"} -> {"save"}
   DELETE /api/saves/<id>            204; the save and its EEPROM history are gone
@@ -17,9 +19,13 @@ save answers 404 exactly like a missing one.
                                     (JSON object of SUMMARY_KEYS, from the game); stored unless it repeats this save's
                                     latest version or an identical (sha1, mtime) row; played_at/summary always update
   PUT    /api/saves/<id>/resume     {"resume": null | {RESUME_KEYS...}}: where "Exit to dashboard" left the game
+  GET    /api/saves/<id>/seed       the randomizer save's .lanky text; 404 for other saves
+  PUT    /api/saves/<id>/seed       {"fingerprint"} -> {"save"}: the same seed, compiled by a newer page (its save
+                                    area in the EEPROM is rewritten by the page)
 
-save = {"id", "name", "created_at", "played_at", "summary": object | null, "resume": object | null}. Errors are JSON
-{"error": "<code>", "message": "<sentence>"}, like tools/auth/routes.py.
+save = {"id", "name", "created_at", "played_at", "summary": object | null, "resume": object | null,
+"seed": {"fingerprint", "hash", "version"} | null}. Errors are JSON {"error": "<code>", "message": "<sentence>"}, like
+tools/auth/routes.py.
 
 Recovery with the sqlite3 CLI (DB defaults to ~/.local/share/webby-kong/saves.sqlite3, S is a save id):
 
@@ -46,6 +52,9 @@ EEPROM_SIZE = 2048
 API = "/api/saves"
 NAME_MAX = 40
 MAX_JSON_BYTES = 4096
+MAX_SEED_BYTES = 4 * 1024 * 1024  # a create with a .lanky seed (about 300 KB)
+SEED_TEXT_MAX = MAX_SEED_BYTES - 4096
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 SUMMARY_KEYS = ("slot", "percent", "goldenBananas", "keys", "crowns", "medals", "fairies", "blueprints", "kongs",
                 "playSeconds")
 RESUME_KEYS = ("slot", "kong", "map", "exit", "hasPos", "x", "y", "z", "yaw")
@@ -59,7 +68,8 @@ CREATE TABLE IF NOT EXISTS saves (
   created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   played_at  TEXT,
   summary    TEXT,
-  resume     TEXT);
+  resume     TEXT,
+  seed       TEXT);  -- randomizer save: {"fingerprint", "hash", "version"}; the .lanky is in seeds
 CREATE INDEX IF NOT EXISTS saves_user ON saves(user_id);
 CREATE TABLE IF NOT EXISTS eeprom (
   id          INTEGER PRIMARY KEY,
@@ -68,6 +78,9 @@ CREATE TABLE IF NOT EXISTS eeprom (
   sha1        TEXT    NOT NULL,
   bytes       BLOB    NOT NULL,
   save_id     INTEGER REFERENCES saves(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS seeds (
+  save_id INTEGER PRIMARY KEY REFERENCES saves(id) ON DELETE CASCADE,
+  lanky   TEXT    NOT NULL);
 """
 
 
@@ -76,6 +89,9 @@ def init(path):
     with contextlib.closing(sqlite3.connect(path)) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(saves)")]
+        if "seed" not in columns:
+            conn.execute("ALTER TABLE saves ADD COLUMN seed TEXT")
         columns = [row[1] for row in conn.execute("PRAGMA table_info(eeprom)")]
         if "save_id" not in columns:
             conn.execute("ALTER TABLE eeprom ADD COLUMN save_id INTEGER REFERENCES saves(id) ON DELETE CASCADE")
@@ -139,9 +155,9 @@ def _length(handler):
         raise ApiError(400, "request_invalid", "Content-Length must be an integer") from None
 
 
-def _body(handler):
+def _body(handler, limit=MAX_JSON_BYTES):
     size = _length(handler)
-    if size < 0 or size > MAX_JSON_BYTES:
+    if size < 0 or size > limit:
         raise ApiError(400, "request_invalid", "request body too large")
     if size == 0:
         return {}
@@ -218,6 +234,22 @@ def _eeprom(value):
     return data
 
 
+def _seed(value):
+    """POST /api/saves "seed" -> (metadata JSON text, .lanky text), or ApiError."""
+    if not (isinstance(value, dict) and isinstance(value.get("lanky"), str) and 0 < len(value["lanky"]) <= SEED_TEXT_MAX):
+        raise ApiError(400, "seed_invalid", "seed must be an object with lanky, fingerprint, hash and version")
+    return _seed_meta(value), value["lanky"]
+
+
+def _seed_meta(value):
+    fingerprint, seed_hash, version = value.get("fingerprint"), value.get("hash"), value.get("version")
+    if (not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint)
+            or not isinstance(seed_hash, str) or not 0 < len(seed_hash) <= 16 or not seed_hash.isprintable()
+            or not isinstance(version, str) or not 0 < len(version) <= 32 or not version.isprintable()):
+        raise ApiError(400, "seed_invalid", "seed needs a 64-hex-digit fingerprint, a hash and a version")
+    return json.dumps({"fingerprint": fingerprint, "hash": seed_hash, "version": version}, separators=(",", ":"))
+
+
 def save_json(row):
     return {
         "id": row["id"],
@@ -226,6 +258,7 @@ def save_json(row):
         "played_at": row["played_at"],
         "summary": json.loads(row["summary"]) if row["summary"] else None,
         "resume": json.loads(row["resume"]) if row["resume"] else None,
+        "seed": json.loads(row["seed"]) if row["seed"] else None,
     }
 
 
@@ -244,7 +277,7 @@ def _list(ctx, match):
 
 
 def _create(ctx, match):
-    body = _body(ctx.handler)
+    body = _body(ctx.handler, MAX_SEED_BYTES)
     raw = body.get("name")
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         count = ctx.conn.execute("SELECT count(*) FROM saves WHERE user_id IS ?", (ctx.user_id,)).fetchone()[0]
@@ -252,13 +285,16 @@ def _create(ctx, match):
     else:
         name = _name(raw)
     eeprom = None if body.get("eeprom") is None else _eeprom(body["eeprom"])
+    seed_meta, lanky = (None, None) if body.get("seed") is None else _seed(body["seed"])
     conn = ctx.conn
     conn.execute("BEGIN IMMEDIATE")
     try:
-        cur = conn.execute("INSERT INTO saves (user_id, name) VALUES (?, ?)", (ctx.user_id, name))
+        cur = conn.execute("INSERT INTO saves (user_id, name, seed) VALUES (?, ?, ?)", (ctx.user_id, name, seed_meta))
         if eeprom is not None:
             conn.execute("INSERT INTO eeprom (mtime_ms, sha1, bytes, save_id) VALUES (?, ?, ?, ?)",
                          (int(time.time() * 1000), hashlib.sha1(eeprom).hexdigest(), eeprom, cur.lastrowid))
+        if lanky is not None:
+            conn.execute("INSERT INTO seeds (save_id, lanky) VALUES (?, ?)", (cur.lastrowid, lanky))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -283,6 +319,7 @@ def _delete(ctx, match):
     ctx.conn.execute("BEGIN IMMEDIATE")
     try:
         ctx.conn.execute("DELETE FROM eeprom WHERE save_id = ?", (row["id"],))
+        ctx.conn.execute("DELETE FROM seeds WHERE save_id = ?", (row["id"],))
         ctx.conn.execute("DELETE FROM saves WHERE id = ?", (row["id"],))
         ctx.conn.execute("COMMIT")
     except BaseException:
@@ -344,6 +381,25 @@ def _put_resume(ctx, match):
     _no_content(ctx.handler)
 
 
+def _get_seed(ctx, match):
+    row = _save(ctx.conn, match["id"], ctx.user_id)
+    seed = ctx.conn.execute("SELECT lanky FROM seeds WHERE save_id = ?", (row["id"],)).fetchone()
+    if seed is None:
+        raise ApiError(404, "no_seed", "this save is not a randomizer save")
+    _send(ctx.handler, 200, seed["lanky"].encode("utf-8"),
+          [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")])
+
+
+def _rebind_seed(ctx, match):
+    row = _save(ctx.conn, match["id"], ctx.user_id)
+    if not row["seed"]:
+        raise ApiError(400, "no_seed", "this save is not a randomizer save")
+    meta = json.loads(row["seed"])
+    meta["fingerprint"] = _body(ctx.handler).get("fingerprint")
+    ctx.conn.execute("UPDATE saves SET seed = ? WHERE id = ?", (_seed_meta(meta), row["id"]))
+    _json(ctx.handler, 200, {"save": save_json(_save(ctx.conn, row["id"], ctx.user_id))})
+
+
 # --- routing ----------------------------------------------------------------------------------------------------
 
 ROUTES = [
@@ -355,6 +411,8 @@ ROUTES = [
     ("GET", r"^/api/saves/(?P<id>\d{1,18})/eeprom$", _get_eeprom),
     ("PUT", r"^/api/saves/(?P<id>\d{1,18})/eeprom$", _put_eeprom),
     ("PUT", r"^/api/saves/(?P<id>\d{1,18})/resume$", _put_resume),
+    ("GET", r"^/api/saves/(?P<id>\d{1,18})/seed$", _get_seed),
+    ("PUT", r"^/api/saves/(?P<id>\d{1,18})/seed$", _rebind_seed),
 ]
 _COMPILED = [(method, re.compile(pattern), func) for method, pattern, func in ROUTES]
 
