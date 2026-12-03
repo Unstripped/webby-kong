@@ -402,17 +402,22 @@ int main(int argc, char **argv) {
             printf("frame %u %s\n", i + 1, port_debug_stats());
             fflush(stdout);
         }
+        /* the test pokes fire once: a quickload's replay (below) runs their frames again */
         if (pokeAt != 0 && i + 1 == pokeAt) {
             portRandoPoke(pokeFlag, pokeSpawn);
+            pokeAt = 0;
         }
         if (resume != NULL && resumeAgainAt != 0 && i + 1 == resumeAgainAt) {
             port_resume_request(rs, rk, rm, re, rp, rx, ry, rz, ryaw);
+            resumeAgainAt = 0;
         }
         if (coinsAt != 0 && i + 1 == coinsAt) {
             portRandoPokeCoins(coins);
+            coinsAt = 0;
         }
         if (warpAt != 0 && i + 1 == warpAt) {
             portRandoPokeWarp(warpMap, warpExit);
+            warpAt = 0;
         }
         if (qsAt != 0 && i + 1 == qsAt) {
             if (!port_qs_save_begin()) {
