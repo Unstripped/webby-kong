@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: webby-kong port <port@webby-kong.invalid>
+Date: Thu, 3 Dec 2026 02:44:46 -0700
+Subject: [PATCH] port: a seed file's counters survive sector repairs; resume
+ finds each file's newest sector
+
+
+diff --git a/src/global/104F0_eeprom.c b/src/global/104F0_eeprom.c
+index e2e7a1f..770418b 100644
+--- a/src/global/104F0_eeprom.c
++++ b/src/global/104F0_eeprom.c
+@@ -451,7 +451,6 @@ int save;
+     dst += sector * size;
+     gEepromCurrentSlot = slotId;
+     bzero(dst, size);
+-    portRandoEepromClearSlot(sEepromSlotBuffer, slotId); /* PORT: the file's seed counters (port/src/rando.c) */
+     eepromSetField(0xC, 0, 0, slot, 1);
+     eepromSetField(0xF, 0, 0, slot, slotId);
+     if (save != 0) {
+@@ -464,6 +463,9 @@ void eepromSetCurrentSlot(u8 slotId, s32 save) {
+ 
+     gEepromCurrentSlot = slot;
+     eepromClearSlotData(slot, 0);
++    /* PORT: the erased file's seed counters (port/src/rando.c); eepromClearSlotData also repairs sectors, which are
++     * not files */
++    portRandoEepromClearSlot(sEepromSlotBuffer, slot);
+     if (eepromGetField(0xF, 0, 0, 3) == slotId) {
+         eepromClearSlotData(3, 0);
+     }
+@@ -636,6 +638,54 @@ void eepromValidateSaveSlots(void) {
+ }
+ 
+ 
++/* PORT: the sector each file's newest save is in, found in the saved image as eepromValidateSaveSlots finds it but
++ * without its repairs and save: the resume point (src/global/450.c) starts a file without the main menu, which
++ * validates the slots before a file is picked; each save moves the file to the spare sector, so the sectors known
++ * since the last validation are not the image's. */
++void eepromPortFindFileSectors(void) {
++    u8 order[4];
++    u8 valid[4];
++    s32 i;
++    s32 j;
++    s32 hit;
++
++    memcpy(sEepromSlotBuffer, sEepromImage, 0x800);
++    for (i = 0; i < 4; i++) {
++        gEepromSectorSlot[i] = i;
++        order[i] = 0xFF;
++        valid[i] = ((u32 *)sEepromImage)[(((i + 1) * (EEPROM_SLOT_BITS / 8)) / 4) - 1]
++                   == eepromCalculateCrc32(sEepromImage + (EEPROM_SLOT_BITS / 8) * i, (EEPROM_SLOT_BITS / 8) - 4);
++    }
++    for (i = 0; i < 4; i++) {
++        if (!valid[i] || eepromGetField(0xD, 0, 0, i) == 0) {
++            continue;
++        }
++        order[i] = eepromGetField(0xF, 0, 0, i);
++        for (j = 0; j < 4; j++) {
++            if (j != i && valid[j] && eepromGetField(0xD, 0, 0, j) != 0 && eepromGetField(0xF, 0, 0, j) == order[i]
++                && (u32)eepromGetField(0x10, 0, 0, i) <= (u32)eepromGetField(0x10, 0, 0, j)) {
++                order[i] = 0xFF; /* an older copy */
++                break;
++            }
++        }
++    }
++    for (i = 0; i < 4; i++) {
++        hit = 0;
++        for (j = 0; j < 4 && !hit; j++) {
++            hit = order[j] == i;
++        }
++        for (j = 0; j < 4 && !hit; j++) {
++            if (order[j] == 0xFF) {
++                order[j] = i;
++                hit = 1;
++            }
++        }
++    }
++    for (i = 0; i < 4; i++) {
++        gEepromSectorSlot[i] = order[i];
++    }
++}
++
+ void eepromResetAllSlots(void) {
+     s32 pad;
+     s32 slot;
+@@ -650,6 +700,7 @@ void eepromResetAllSlots(void) {
+     bzero(sEepromSlotBuffer, 0x800);
+     eepromResetGlobalData();
+     for (i = 0; i != 4; i++) {
++        portRandoEepromClearSlot(sEepromSlotBuffer, i); /* PORT: every file's seed counters (port/src/rando.c) */
+         eepromClearSlotData((u8)i, i == 3);
+     }
+     gEepromCurrentSlot = slot;
+@@ -821,6 +872,7 @@ void eepromLoadPlayerData(u8 slot, s32 fromCopy) {
+     gPlayerCharacterId[0] = 0;
+     if (eepromGetField(0xD, 0, 0, slot) == 0) {
+         eepromClearSlotData(slot & 0xFF, 0);  // ORIG: the target re-masks the u8 slot for this unprototyped (K&R) call, andi a0,s5,0xff at 0x24e0
++        portRandoEepromClearSlot(sEepromSlotBuffer, slot); /* PORT: a new file's seed counters (port/src/rando.c) */
+     }
+     if (fromCopy != 0) {
+         eepromCopySlot();
+diff --git a/src/global/450_main_loop.c b/src/global/450_main_loop.c
+index b46d938..8f3be23 100644
+--- a/src/global/450_main_loop.c
++++ b/src/global/450_main_loop.c
+@@ -422,6 +422,7 @@ void mainResetEngineState(void) {
+ extern s16 gMainLoopWatchdog;
+ extern u8 gGfxTaskPending[];
+ void eepromSavePlayerData(void); /* src/global/104F0.c: the pause menu's Save */
++void eepromPortFindFileSectors(void); /* src/global/104F0.c */
+ 
+ void mainThreadLoop(void *arg) {
+     u8 first;
+@@ -453,6 +454,7 @@ void mainThreadLoop(void *arg) {
+         if (gPortResume.pending && gEepromLoaded == 1 && gPortEepromQueued == 0 && (gGameMode == 0 || gGameMode == 1) && !(gScreenRenderFlags & 1)
+             && !(gGlobalPauseFlags & 0x100)) {
+             gPortResume.pending = 0;
++            eepromPortFindFileSectors();
+             menuStartGameAtResume();
+         }
+         /* port headless --rando-poke (tests): a seed location's reward, on this thread (it plays sounds, spawns) */

@@ -53,7 +53,7 @@ tasks, map, mode, overlay, audio peak, last error, actor count, player position)
 | `--progress` | At the end, print the current level's collectable progress |
 | `--rando FILE` | Play a randomizer seed block (`node tools/rando.mjs seed.lanky seed.bin` compiles one; [docs/randomizer.md](randomizer.md)) |
 | `--rando-dump` | At the end, print the seed's state: the file's derived items, checked locations, move fields, the map's spawners, colored bananas and coins, level totals |
-| `--rando-poke F:flag[:1]` | At frame F, the seed location of `flag` as if played to: its flag set, or with `:1` its reward actor spawned at the player |
+| `--rando-poke F:flag[:1]` | At frame F, `flag` set (a seed location's as if played to), or with `:1` the seed location's reward actor spawned at the player |
 | `--rando-coins F:N` | At frame F, N more coins for every kong (shop tests) |
 | `--rando-warp F:map:exit` | At frame F, a map transition as a door takes it (the map left is the one returned to: shops tell the level from it) |
 
