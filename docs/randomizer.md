@@ -37,7 +37,9 @@ the save server the seed is kept for the browser tab, with its own EEPROM file.
 
 Climbing and Cannons must be starting moves (the game has no "can't climb" state), and without the moves feature so
 must the training moves and the first slam. Settings that only change the randomizer's own UI, spoiler or hint
-presentation are ignored. Everything else must have its default value.
+presentation are ignored, as are its quality-of-life patches (shorter boss fights, sturdier boulders, fast warps, warp
+to DK Isles, more cutscene skips): the game plays as the base game does there. Everything else must have its default
+value.
 
 ## Presets
 
