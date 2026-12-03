@@ -195,6 +195,8 @@ void portRandoEnemy(s32 map, u8 *spawner);            /* the enemy rando's enemy
 s32 portRandoHint(s32 index, char *out, u32 size);    /* the seed's Wrinkly text `index`; 0: no hints */
 void *portRandoSpawners(s32 map, void *data);        /* the kasplat rando's rewrite of a map's spawners, or NULL */
 void portRandoSpawnersDone(void *rewritten);
+s32 portRandoAssetSize(s32 table, s32 index, s32 size); /* src/global/6AD90 assetLoad: room for the seed's rewrite */
+void portRandoAssetRewrite(s32 table, s32 index, void *buf, u32 size); /* the CB and coin rando's setup and paths */
 s32 spawnNodeRandoList(s32 *out, s32 max); /* src/global/1295B0_spawn_nodes.c: the map's spawners: id, entry, x, y, z */
 const u32 *portRandoFingerprint(void); /* first 16 bytes of the block's SHA-256, as 4 big-endian words */
 const u8 *portRandoHash(void);         /* the seed's display hash digits */
@@ -231,6 +233,9 @@ s32 mapHasShockwave(void);
 s32 mapKongOwned(s32 kong);                          /* the kong is playable */
 s32 mapRandoObjects(s32 *out, s32 max);              /* the map's seed-location objects: id, model, x, y, z */
 void mapRandoMoveFields(u8 out[31]);                 /* the kong rows' move fields, melons, coins (--rando-dump) */
+s32 mapRandoCollectables(s32 *out, s32 max);         /* the map's CBs and coins: type, x, y, z (--rando-dump) */
+void mapRandoLevelCounts(s32 out[8]);                /* counted CBs and coins per level (--rando-dump) */
+void mapRandoSetupCounts(s32 map, s32 out[4]);       /* a map's setup: CBs, coins, level, balloons (--rando-dump) */
 void mapRandoDebugReward(s32 flag, s32 spawn);       /* headless --rando-poke: a location's reward without playing */
 void portRandoPoke(s32 flag, s32 spawn);             /* headless: queue one for the game thread */
 s32 portRandoTakePoke(s32 *spawn);                   /* src/global/450_main_loop.c: the queued flag, -1 if none */

@@ -11,7 +11,7 @@
 
 #define RANDO_MAGIC 0x31524B57u /* "WKR1" */
 #define RANDO_FORMAT 2
-#define RANDO_MAX_SIZE 0x10000
+#define RANDO_MAX_SIZE 0x20000
 #define RANDO_MAX_LOCATIONS 2048
 
 typedef struct {
@@ -37,7 +37,38 @@ enum {
     RANDO_CHUNK_ENEMIES = 5,   /* RandoEnemy[], sorted by (map, spawner): the enemy rando's enemies */
     RANDO_CHUNK_KASPLATS = 6,  /* RandoKasplat[]: every kasplat the kasplat rando places */
     RANDO_CHUNK_HINTS = 7,     /* count x {u16 offset, u16 length}, then the texts: the Wrinkly hints by text index */
+    RANDO_CHUNK_WIPES = 8,      /* count x {u8 map, u8 RANDO_WIPE_*}, by map: the game's own CBs / coins removed */
+    RANDO_CHUNK_PLACEMENTS = 9, /* RandoPlacement[], by map: the CB and coin rando's bananas and coins */
+    RANDO_CHUNK_BALLOONS = 10,  /* RandoBalloon[]: the CB rando's balloons */
 };
+
+#define RANDO_WIPE_CBS 0x1   /* colored bananas and balloons */
+#define RANDO_WIPE_COINS 0x2 /* banana coins */
+
+enum {
+    RANDO_PLACE_CB = 0,    /* a colored banana */
+    RANDO_PLACE_BUNCH = 1, /* a bunch of five */
+    RANDO_PLACE_COIN = 2,  /* a banana coin */
+};
+
+typedef struct {
+    u8 map;
+    u8 kind; /* RANDO_PLACE_* */
+    u8 kong;
+    u8 pad;
+    f32 x, y, z, scale;
+} RandoPlacement;
+
+#define RANDO_BALLOON_POINTS 12
+typedef struct {
+    u8 map;
+    u8 kong;
+    u8 speed;
+    u8 points; /* of path */
+    s16 spawnX, spawnY, spawnZ;
+    s16 pad;
+    s16 path[RANDO_BALLOON_POINTS][3];
+} RandoBalloon;
 
 /* A kasplat: its kong, at a spot of the randomizer's KasplatLocationList (one of the game's own kasplats' when
  * vanilla, else a new spawner patrolling the bounds rectangle) */

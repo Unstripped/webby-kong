@@ -64,6 +64,7 @@ void portAssetSwap(s32 table, s32 index, void *buffer, u32 size) {
         return;
     case 2:
         s->fn(index, buffer, size);
+        portRandoAssetRewrite(table, index, buffer, size); /* a seed's colored bananas and coins (port/src/rando.c) */
         return;
     default:
         if (gPortAssetStrict) {

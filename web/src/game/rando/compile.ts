@@ -3,13 +3,14 @@
 // interpreter can't place (a location kind or item it doesn't know).
 import { itemPacket, Items, KONG_ANY, Req, Types, type ItemPacket } from './enums';
 import type { Features } from './gate';
+import { BALLOONS, LEVEL_MAPS, MINIGAME_MAPS } from './cbs';
 import { KASPLATS } from './kasplats';
-import type { Lanky } from './lanky';
+import type { Lanky, SettingValue } from './lanky';
 import type { ProtoObject, ProtoValue } from './protobuf';
 
 export const RANDO_MAGIC = 0x31524b57; // "WKR1"
 export const RANDO_FORMAT = 2; // port/include/port/rando.h RANDO_FORMAT
-export const RANDO_MAX_SIZE = 0x10000;
+export const RANDO_MAX_SIZE = 0x20000;
 
 const CHUNK_GAME = 1;
 const CHUNK_START = 2;
@@ -18,6 +19,18 @@ const CHUNK_EXITS = 4;
 const CHUNK_ENEMIES = 5;
 const CHUNK_KASPLATS = 6;
 const CHUNK_HINTS = 7;
+const CHUNK_WIPES = 8;
+const CHUNK_PLACEMENTS = 9;
+const CHUNK_BALLOONS = 10;
+
+// CHUNK_WIPES flags (port/include/port/rando.h RANDO_WIPE_*)
+const WIPE_CBS = 0x1;
+const WIPE_COINS = 0x2;
+// CHUNK_PLACEMENTS kinds (RANDO_PLACE_*)
+const PLACE_CB = 0;
+const PLACE_BUNCH = 1;
+const PLACE_COIN = 2;
+const BALLOON_POINTS = 12;
 
 // the Wrinkly door hints past the 36 the seed writes (Helm lobby's): as the patcher has them (UpdateHints.PushHints,
 // hint_door_item off)
@@ -75,6 +88,24 @@ export interface CompiledEnemy {
   speed: number;
 }
 
+// a colored banana (single or bunch of 5) or a banana coin the CB and coin rando place
+export interface CompiledPlacement {
+  map: number;
+  kind: number; // PLACE_*
+  kong: number;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+}
+
+// a balloon the CB rando places: its kong, and a path of BALLOONS
+export interface CompiledBalloon {
+  map: number;
+  kong: number;
+  path: readonly number[]; // BALLOONS[level][id]
+}
+
 // a kasplat the kasplat rando places: its kong, at a spot of KASPLATS
 export interface CompiledKasplat {
   name: string;
@@ -104,6 +135,9 @@ export interface CompiledSeed {
   enemies: CompiledEnemy[];
   kasplats: CompiledKasplat[];
   hints: string[]; // Wrinkly text by index (0: first talk, 1 + lobby * 5 + kong), uppercase ASCII
+  wipes: [map: number, flags: number][]; // WIPE_*: the vanilla CBs / coins removed there, by map
+  placements: CompiledPlacement[];
+  balloons: CompiledBalloon[];
 }
 
 // vanilla item types whose locations the interpreter places (Types); shops, the Banana Fairy's gift and the kong
@@ -203,6 +237,11 @@ class Writer {
     this.room(2);
     this.view.setInt16(this.pos, v, true);
     this.pos += 2;
+  }
+  f32(v: number) {
+    this.room(4);
+    this.view.setFloat32(this.pos, v, true);
+    this.pos += 4;
   }
   u32(v: number) {
     this.room(4);
@@ -356,6 +395,12 @@ export async function compileSeed(lanky: Lanky, features: Features): Promise<Com
   const kasplats = features.kasplats ? parseKasplats(fill) : [];
   // ---- Wrinkly hints: the seed's texts
   const hints = features.hints ? parseHints(fill) : [];
+  // ---- CB and coin rando: what each map loses of the game's own, and what it gets
+  const wipes = new Map<number, number>();
+  const placements: CompiledPlacement[] = [];
+  const balloons: CompiledBalloon[] = [];
+  if (features.cbs) parseCbs(fill, lanky.settings.cb_rando_list_selected, wipes, placements, balloons);
+  if (features.coins) parseCoins(fill, wipes, placements);
   const enemyFlags =
     (lanky.settings.enemy_speed_rando === true ? ENEMY_SPEEDS : 0) | (lanky.settings.randomize_enemy_sizes === true ? ENEMY_SIZES : 0);
 
@@ -462,6 +507,59 @@ export async function compileSeed(lanky: Lanky, features: Features): Promise<Com
       },
     ]);
   }
+  const wipeList = [...wipes].sort((a, b) => a[0] - b[0]);
+  if (wipeList.length > 0) {
+    chunks.push([
+      CHUNK_WIPES,
+      wipeList.length,
+      () => {
+        for (const [m, flags] of wipeList) {
+          w.u8(m);
+          w.u8(flags);
+        }
+      },
+    ]);
+  }
+  if (placements.length > 0) {
+    // by map, each map's in the order the patcher appends them (CBs, then coins)
+    const sorted = placements.map((p, i) => [p, i] as const).sort((a, b) => a[0].map - b[0].map || a[1] - b[1]);
+    chunks.push([
+      CHUNK_PLACEMENTS,
+      sorted.length,
+      () => {
+        for (const [p] of sorted) {
+          w.u8(p.map);
+          w.u8(p.kind);
+          w.u8(p.kong);
+          w.u8(0);
+          w.f32(p.x);
+          w.f32(p.y);
+          w.f32(p.z);
+          w.f32(p.scale);
+        }
+      },
+    ]);
+  }
+  if (balloons.length > 0) {
+    chunks.push([
+      CHUNK_BALLOONS,
+      balloons.length,
+      () => {
+        for (const b of balloons) {
+          const [, speed, sx, sy, sz, ...points] = b.path;
+          w.u8(b.map);
+          w.u8(b.kong);
+          w.u8(speed!);
+          w.u8(points.length / 3);
+          w.s16(sx!);
+          w.s16(sy!);
+          w.s16(sz!);
+          w.u16(0);
+          for (let i = 0; i < BALLOON_POINTS * 3; i++) w.s16(points[i] ?? 0);
+        }
+      },
+    ]);
+  }
   w.u32(RANDO_MAGIC);
   w.u16(RANDO_FORMAT);
   w.u16(chunks.length);
@@ -497,7 +595,63 @@ export async function compileSeed(lanky: Lanky, features: Features): Promise<Com
     enemies,
     kasplats,
     hints,
+    wipes: wipeList,
+    placements,
+    balloons,
   };
+}
+
+const levelOfMap = new Map<number, number>();
+for (const [level, maps] of Object.entries(LEVEL_MAPS)) for (const m of maps) levelOfMap.set(m, Number(level));
+
+// placement_data.cb_placements: {map, kong, type "cb" (locations [{amount 1|5, scale, x, y, z}]) | "balloons" (id, of
+// the level's balloon paths), level}. The patcher (BananaPlacer.randomize_cbs) first wipes every map of the chosen
+// levels, and of no level, of its colored bananas and balloons.
+function parseCbs(
+  fill: ProtoObject,
+  levelList: SettingValue | undefined,
+  wipes: Map<number, number>,
+  placements: CompiledPlacement[],
+  balloons: CompiledBalloon[],
+): void {
+  const chosen = Array.isArray(levelList) && levelList.length > 0 ? new Set(levelList.map((x) => Number(x))) : null;
+  for (let m = 0; m < 216; m++) {
+    const level = levelOfMap.get(m);
+    if (level === undefined || chosen === null || chosen.has(level)) wipes.set(m, (wipes.get(m) ?? 0) | WIPE_CBS);
+  }
+  for (const c of list(obj(fill.placement_data).cb_placements).map(obj)) {
+    const map = num(c.map);
+    const kong = num(c.kong);
+    if (kong < 0 || kong > 4) throw new CompileError(`colored bananas of kong ${kong} in map ${map}`);
+    if (c.type === 'balloons') {
+      const path = BALLOONS[num(c.level)]?.[num(c.id)];
+      if (!path || path[0] !== map) throw new CompileError(`balloon ${num(c.id)} of level ${num(c.level)}, one webby-kong doesn't know`);
+      if ((path.length - 5) / 3 > BALLOON_POINTS) throw new CompileError(`balloon ${num(c.id)} has too long a path`);
+      balloons.push({ map, kong, path });
+      continue;
+    }
+    for (const l of list(c.locations).map(obj)) {
+      const amount = num(l.amount, 1);
+      if (amount !== 1 && amount !== 5) throw new CompileError(`a group of ${amount} colored bananas in map ${map}`);
+      placements.push({ map, kind: amount === 5 ? PLACE_BUNCH : PLACE_CB, kong, x: num(l.x), y: num(l.y), z: num(l.z), scale: num(l.scale, 1) });
+    }
+  }
+}
+
+// placement_data.coin_placements: {map, kong, locations [{scale, x, y, z}]}. The patcher (CoinPlacer.randomize_coins)
+// first wipes every map but the minigames' of its banana coins.
+function parseCoins(fill: ProtoObject, wipes: Map<number, number>, placements: CompiledPlacement[]): void {
+  for (let m = 0; m < 216; m++) {
+    if (!MINIGAME_MAPS.includes(m)) wipes.set(m, (wipes.get(m) ?? 0) | WIPE_COINS);
+  }
+  for (const c of list(obj(fill.placement_data).coin_placements).map(obj)) {
+    const map = num(c.map);
+    const kong = num(c.kong);
+    if (kong < 0 || kong > 4) throw new CompileError(`banana coins of kong ${kong} in map ${map}`);
+    for (const l of list(c.locations).map(obj)) {
+      placements.push({ map, kind: PLACE_COIN, kong, x: num(l.x), y: num(l.y), z: num(l.z), scale: num(l.scale, 1) });
+    }
+  }
 }
 
 // hint_data.hint_set.hints: the Wrinkly texts in door order, uppercased as the patcher writes them (control bytes

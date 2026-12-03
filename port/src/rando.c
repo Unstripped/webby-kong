@@ -28,6 +28,12 @@ typedef struct {
     u32 kasplatCount;
     const u16 *hints; /* offset, length per hint, then the texts */
     u32 hintCount;
+    const u8 *wipes; /* map, RANDO_WIPE_* */
+    u32 wipeCount;
+    const RandoPlacement *placements;
+    u32 placementCount;
+    const RandoBalloon *balloons;
+    u32 balloonCount;
     u16 byFlag[RANDO_MAX_LOCATIONS];   /* location indices sorted by flag */
     u16 byObject[RANDO_MAX_LOCATIONS]; /* RANDO_LOC_OBJECT indices sorted by (map, objectId) */
     u32 objectCount;
@@ -130,6 +136,36 @@ static int parse(u32 size) {
             sRando.hintCount = c->count;
             break;
         }
+        case RANDO_CHUNK_WIPES:
+            if (c->size != c->count * 2) {
+                return 0;
+            }
+            sRando.wipes = data;
+            sRando.wipeCount = c->count;
+            break;
+        case RANDO_CHUNK_PLACEMENTS:
+            if (c->size != c->count * sizeof(RandoPlacement)) {
+                return 0;
+            }
+            sRando.placements = (const RandoPlacement *)data;
+            sRando.placementCount = c->count;
+            break;
+        case RANDO_CHUNK_BALLOONS:
+            if (c->size != c->count * sizeof(RandoBalloon)) {
+                return 0;
+            }
+            sRando.balloons = (const RandoBalloon *)data;
+            sRando.balloonCount = c->count;
+            {
+                u32 b;
+                for (b = 0; b < c->count; b++) {
+                    if (sRando.balloons[b].points == 0 || sRando.balloons[b].points > RANDO_BALLOON_POINTS ||
+                        sRando.balloons[b].kong > 4) {
+                        return 0;
+                    }
+                }
+            }
+            break;
         case RANDO_CHUNK_LOCATIONS:
             if (c->size != c->count * sizeof(RandoLocation) || c->count > RANDO_MAX_LOCATIONS) {
                 portLog("PORT: rando: bad location table");
@@ -669,6 +705,417 @@ s32 portRandoHint(s32 index, char *out, u32 size) {
     memcpy(out, text, len);
     out[len] = 0;
     return 1;
+}
+
+/* ---- the colored banana and coin rando ----
+ * As the randomizer's patcher rewrites a map's setup (table 9) and paths (table 15) (randomizer/Patching/BananaPlacer.py
+ * randomize_cbs, CoinPlacer.py randomize_coins): the colored bananas and balloons of the maps it wipes go, as do the
+ * banana coins, and the seed's are appended, each with the lowest map object (actor, path) id still free. The rewrite
+ * happens as the asset is loaded (port/src/endian/asset_swap.c), so every reader of the setup (the collectable counts,
+ * the save's bit per object, the model slots, the grid) sees the same map; assetLoad allocates room for it
+ * (portRandoAssetSize). */
+static const u16 kCbSingles[5] = { 0xD, 0xA, 0x1E, 0x16, 0x1F };
+static const u16 kCbBunches[5] = { 0x2B, 0x208, 0x205, 0x207, 0x206 };
+static const u16 kCoins[5] = { 0x1D, 0x24, 0x23, 0x1C, 0x27 };
+static const s16 kBalloonActors[5] = { 114, 91, 113, 112, 111 }; /* by kong; the setup stores type - 0x10 */
+#define PATH_SLOTS 0x1A /* gPathTable's entries (src/global/127B00_path_playback.c) */
+
+/* per map: the vanilla path ids (table 15) and those of them its balloons ride, as bits */
+static const struct {
+    u32 paths;
+    u32 balloons;
+} kMapPaths[216] = {
+    [0] = { 0x1u, 0x1u },
+    [1] = { 0x3u, 0x0u },
+    [4] = { 0x1u, 0x1u },
+    [5] = { 0x1u, 0x0u },
+    [7] = { 0x3FFFFFu, 0x3F8F80u },
+    [11] = { 0x1Fu, 0x0u },
+    [12] = { 0x1u, 0x1u },
+    [13] = { 0x1u, 0x1u },
+    [14] = { 0x1u, 0x0u },
+    [15] = { 0x1u, 0x0u },
+    [16] = { 0x1Fu, 0x1Cu },
+    [19] = { 0x1u, 0x0u },
+    [20] = { 0xFu, 0xEu },
+    [21] = { 0x1u, 0x1u },
+    [23] = { 0x1u, 0x1u },
+    [24] = { 0x3u, 0x3u },
+    [26] = { 0x3FFFFFu, 0xFFFC0u },
+    [27] = { 0x1u, 0x0u },
+    [30] = { 0xFFFFFu, 0xFFDE0u },
+    [31] = { 0x1u, 0x0u },
+    [33] = { 0x1u, 0x0u },
+    [34] = { 0x3Fu, 0x0u },
+    [36] = { 0x1u, 0x1u },
+    [38] = { 0x7Fu, 0x7Cu },
+    [39] = { 0x1u, 0x0u },
+    [45] = { 0x1u, 0x0u },
+    [48] = { 0x7FFu, 0x1F0u },
+    [49] = { 0x1u, 0x1u },
+    [51] = { 0x1u, 0x0u },
+    [52] = { 0x1u, 0x0u },
+    [57] = { 0x1u, 0x1u },
+    [58] = { 0x1u, 0x0u },
+    [60] = { 0x1u, 0x0u },
+    [61] = { 0x7u, 0x4u },
+    [63] = { 0x1u, 0x0u },
+    [64] = { 0x3u, 0x3u },
+    [71] = { 0x7u, 0x2u },
+    [72] = { 0x7FFFu, 0x717Cu },
+    [76] = { 0x1u, 0x0u },
+    [80] = { 0x3FFu, 0x0u },
+    [82] = { 0x1u, 0x0u },
+    [84] = { 0x3u, 0x2u },
+    [85] = { 0x1u, 0x1u },
+    [86] = { 0x1u, 0x1u },
+    [87] = { 0x1u, 0x1u },
+    [88] = { 0x1u, 0x1u },
+    [89] = { 0x1u, 0x0u },
+    [91] = { 0x1u, 0x0u },
+    [92] = { 0x1u, 0x0u },
+    [93] = { 0x3u, 0x2u },
+    [94] = { 0x1u, 0x0u },
+    [95] = { 0x3u, 0x2u },
+    [98] = { 0x1u, 0x1u },
+    [100] = { 0x3u, 0x2u },
+    [105] = { 0x1u, 0x1u },
+    [108] = { 0x1u, 0x1u },
+    [111] = { 0x3u, 0x0u },
+    [112] = { 0x7u, 0x6u },
+    [113] = { 0x3u, 0x3u },
+    [153] = { 0x7u, 0x0u },
+    [163] = { 0x3Fu, 0x3Du },
+    [164] = { 0x3u, 0x3u },
+    [166] = { 0x3u, 0x2u },
+    [183] = { 0x3u, 0x3u },
+    [185] = { 0x1u, 0x0u },
+    [198] = { 0x3FFFFu, 0x0u },
+    [200] = { 0x1u, 0x0u },
+    [202] = { 0x1Fu, 0x0u },
+    [203] = { 0x1u, 0x0u },
+    [207] = { 0x1u, 0x0u },
+    [211] = { 0x1u, 0x0u },
+};
+
+static s32 isCb(u16 type) {
+    s32 k;
+    for (k = 0; k < 5; k++) {
+        if (type == kCbSingles[k] || type == kCbBunches[k]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static s32 isCoin(u16 type) {
+    s32 k;
+    for (k = 0; k < 5; k++) {
+        if (type == kCoins[k]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static s32 isBalloon(s16 storedType) {
+    s32 k;
+    for (k = 0; k < 5; k++) {
+        if (storedType + 0x10 == kBalloonActors[k]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static u8 mapWipes(s32 map) {
+    s32 lo = 0, hi = (s32)sRando.wipeCount - 1;
+    while (lo <= hi) {
+        s32 mid = (lo + hi) / 2;
+        if (sRando.wipes[mid * 2] == map) {
+            return sRando.wipes[mid * 2 + 1];
+        }
+        if (sRando.wipes[mid * 2] < map) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return 0;
+}
+
+/* the path id each of the map's new balloons rides, in the seed's order (0xFFFF: none free; it floats in place), the
+ * same for the setup and the path table */
+static u32 balloonPaths(s32 map, u16 *out, u32 max) {
+    u32 used = map < 216 ? kMapPaths[map].paths : 0;
+    u32 n = 0;
+    u32 i;
+    s32 next = 0;
+    if (map < 216 && (mapWipes(map) & RANDO_WIPE_CBS)) {
+        used &= ~kMapPaths[map].balloons;
+    }
+    for (i = 0; i < sRando.balloonCount && n < max; i++) {
+        if (sRando.balloons[i].map != map) {
+            continue;
+        }
+        while (next < PATH_SLOTS && (used >> next) & 1) {
+            next++;
+        }
+        if (next < PATH_SLOTS) {
+            used |= 1u << next;
+            out[n++] = (u16)next;
+        } else {
+            out[n++] = 0xFFFF;
+        }
+    }
+    return n;
+}
+
+static u32 mapPlacements(s32 map, u32 *first) {
+    u32 i, n = 0;
+    *first = 0;
+    for (i = 0; i < sRando.placementCount; i++) {
+        if (sRando.placements[i].map == map) {
+            if (n == 0) {
+                *first = i;
+            }
+            n++;
+        }
+    }
+    return n;
+}
+
+static u32 mapBalloons(s32 map) {
+    u32 i, n = 0;
+    for (i = 0; i < sRando.balloonCount; i++) {
+        n += sRando.balloons[i].map == map;
+    }
+    return n;
+}
+
+/* src/global/6AD90_collision.c assetLoad: room for the rewrite of a table 9 / 15 entry */
+s32 portRandoAssetSize(s32 table, s32 index, s32 size) {
+    u32 first, i;
+    if (gRandoGame == NULL || index < 0 || index >= 216) {
+        return size;
+    }
+    if (table == 9) {
+        return size + (s32)(mapPlacements(index, &first) * 0x30 + mapBalloons(index) * 0x38);
+    }
+    if (table == 15) {
+        for (i = 0; i < sRando.balloonCount; i++) {
+            if (sRando.balloons[i].map == index) {
+                size += 6 + sRando.balloons[i].points * 10;
+            }
+        }
+    }
+    return size;
+}
+
+static void rewriteSetup(s32 map, u8 *buf, u32 cap) {
+    u8 *scratch;
+    u8 wipe = mapWipes(map);
+    u32 first, adds = mapPlacements(map, &first);
+    u32 balloons = mapBalloons(map);
+    u16 paths[64];
+    u8 usedIds[0x800];
+    u8 usedActors[0x800];
+    s32 m2Count, csCount, actCount, i, pass;
+    u8 *m2, *cs, *act, *o, *countAt;
+    u32 n, kept;
+
+    if (!wipe && adds == 0 && balloons == 0) {
+        return;
+    }
+    m2Count = *(s32 *)buf;
+    m2 = buf + 4;
+    cs = m2 + m2Count * 0x30;
+    csCount = *(s32 *)cs;
+    act = cs + 4 + csCount * 0x24;
+    actCount = *(s32 *)act;
+    if ((u32)((act + 4 + actCount * 0x38) - buf) + adds * 0x30 + balloons * 0x38 > cap) {
+        portAbort("PORT: rando: the setup of map %d has no room for its colored bananas and coins", map);
+    }
+    scratch = malloc((u32)(m2Count + adds) * 0x30 + (u32)csCount * 0x24 + (u32)(actCount + balloons) * 0x38 + 12);
+    /* model-2 objects: the colored bananas' pass (wiping them, appending the seed's), then the coins' */
+    o = scratch + 4;
+    memcpy(o, m2, m2Count * 0x30);
+    kept = m2Count;
+    for (pass = 0; pass < 2; pass++) {
+        u8 *r = scratch + 4;
+        u8 *w = r;
+        u32 k;
+        u8 kind;
+        memset(usedIds, 0, sizeof usedIds);
+        for (k = 0; k < kept; k++, r += 0x30) {
+            u16 type = *(u16 *)(r + 0x28);
+            if ((pass == 0 && (wipe & RANDO_WIPE_CBS) && isCb(type)) ||
+                (pass == 1 && (wipe & RANDO_WIPE_COINS) && isCoin(type))) {
+                continue;
+            }
+            usedIds[*(u16 *)(r + 0x2A) & 0x7FF] = 1;
+            if (w != r) {
+                memmove(w, r, 0x30);
+            }
+            w += 0x30;
+        }
+        kept = (u32)(w - (scratch + 4)) / 0x30;
+        {
+            s32 next = 0;
+            for (k = 0; k < adds; k++) {
+                const RandoPlacement *p = &sRando.placements[first + k];
+                u16 type;
+                if ((pass == 0) != (p->kind != RANDO_PLACE_COIN)) {
+                    continue;
+                }
+                kind = p->kind;
+                type = kind == RANDO_PLACE_COIN ? kCoins[p->kong] : kind == RANDO_PLACE_BUNCH ? kCbBunches[p->kong]
+                                                                                              : kCbSingles[p->kong];
+                while (next < 0x7FF && usedIds[next]) {
+                    next++;
+                }
+                usedIds[next] = 1;
+                memset(w, 0, 0x30);
+                ((f32 *)w)[0] = p->x;
+                ((f32 *)w)[1] = p->y;
+                ((f32 *)w)[2] = p->z;
+                ((f32 *)w)[3] = p->scale;
+                ((u32 *)w)[4] = 2;
+                ((u32 *)w)[5] = 0x01C7FFFF;
+                ((u32 *)w)[9] = 0x40400000; /* 3.0f */
+                *(u16 *)(w + 0x28) = type;
+                *(u16 *)(w + 0x2A) = (u16)next;
+                w[0x2D] = 2; /* pad bytes 00 02, light 0, flags 1, as the patcher writes them */
+                w[0x2F] = 1;
+                w += 0x30;
+                kept++;
+            }
+        }
+    }
+    *(s32 *)scratch = (s32)kept;
+    o = scratch + 4 + kept * 0x30;
+    /* the csVars records as they are */
+    memcpy(o, cs, 4 + csCount * 0x24);
+    o += 4 + csCount * 0x24;
+    /* actors: the wiped maps' balloons go; the seed's are appended on their paths */
+    countAt = o;
+    o += 4;
+    memset(usedActors, 0, sizeof usedActors);
+    n = 0;
+    for (i = 0; i < actCount; i++) {
+        u8 *a = act + 4 + i * 0x38;
+        if ((wipe & RANDO_WIPE_CBS) && isBalloon(*(s16 *)(a + 0x32))) {
+            continue;
+        }
+        usedActors[*(u16 *)(a + 0x34) & 0x7FF] = 1;
+        memcpy(o, a, 0x38);
+        o += 0x38;
+        n++;
+    }
+    if (balloons > 0) {
+        u32 b = 0, k;
+        s32 next = 0;
+        balloonPaths(map, paths, 64);
+        for (k = 0; k < sRando.balloonCount; k++) {
+            const RandoBalloon *bl = &sRando.balloons[k];
+            if (bl->map != map) {
+                continue;
+            }
+            while (next < 0x7FF && usedActors[next]) {
+                next++;
+            }
+            usedActors[next] = 1;
+            memset(o, 0, 0x38);
+            ((f32 *)o)[0] = bl->spawnX;
+            ((f32 *)o)[1] = bl->spawnY;
+            ((f32 *)o)[2] = bl->spawnZ;
+            ((f32 *)o)[3] = 1.0f;
+            ((u32 *)o)[4] = paths[b];
+            ((u32 *)o)[5] = bl->speed;
+            *(s16 *)(o + 0x32) = (s16)(kBalloonActors[bl->kong] - 0x10);
+            *(s16 *)(o + 0x34) = (s16)next;
+            o[0x36] = 0x6E;
+            o[0x37] = 0x08;
+            o += 0x38;
+            n++;
+            b++;
+        }
+    }
+    *(s32 *)countAt = (s32)n;
+    memcpy(buf, scratch, (u32)(o - scratch));
+    free(scratch);
+}
+
+static void rewritePaths(s32 map, u8 *buf, u32 cap) {
+    u8 *scratch;
+    u16 paths[64];
+    u32 balloons = mapBalloons(map);
+    s16 count, kept = 0;
+    u8 *r, *o;
+    u32 b = 0, k;
+    s32 i;
+    u32 wipe = (map < 216 && (mapWipes(map) & RANDO_WIPE_CBS)) ? kMapPaths[map].balloons : 0;
+
+    if (wipe == 0 && balloons == 0) {
+        return;
+    }
+    count = *(s16 *)buf;
+    r = buf + 2;
+    scratch = malloc(cap);
+    o = scratch + 2;
+    for (i = 0; i < count; i++) {
+        s16 id = ((s16 *)r)[0];
+        u32 n = 6 + ((u16 *)r)[1] * 10;
+        if (id < 0 || id >= 32 || !((wipe >> id) & 1)) {
+            memcpy(o, r, n);
+            o += n;
+            kept++;
+        }
+        r += n;
+    }
+    balloonPaths(map, paths, 64);
+    for (k = 0; k < sRando.balloonCount; k++) {
+        const RandoBalloon *bl = &sRando.balloons[k];
+        u32 p;
+        if (bl->map != map) {
+            continue;
+        }
+        if (paths[b++] == 0xFFFF) {
+            continue;
+        }
+        ((s16 *)o)[0] = (s16)paths[b - 1];
+        ((s16 *)o)[1] = bl->points;
+        ((s16 *)o)[2] = 0;
+        o += 6;
+        for (p = 0; p < bl->points; p++) { /* s16 20, x, y, z, then u8 speed 1, 0 (the patcher's 20, x, y, z, 0x100) */
+            ((s16 *)o)[0] = 20;
+            ((s16 *)o)[1] = bl->path[p][0];
+            ((s16 *)o)[2] = bl->path[p][1];
+            ((s16 *)o)[3] = bl->path[p][2];
+            o[8] = 1;
+            o[9] = 0;
+            o += 10;
+        }
+        kept++;
+    }
+    *(s16 *)scratch = kept;
+    if ((u32)(o - scratch) > cap) {
+        portAbort("PORT: rando: the paths of map %d have no room for its balloons", map);
+    }
+    memcpy(buf, scratch, (u32)(o - scratch));
+    free(scratch);
+}
+
+/* port/src/endian/asset_swap.c portAssetSwap: an asset as the seed has it, after its byte-order fixup */
+void portRandoAssetRewrite(s32 table, s32 index, void *buf, u32 size) {
+    if (gRandoGame == NULL || buf == NULL || index < 0 || index >= 216 || (sRando.wipeCount == 0 && sRando.placementCount == 0)) {
+        return;
+    }
+    if (table == 9) {
+        rewriteSetup(index, buf, size);
+    } else if (table == 15) {
+        rewritePaths(index, buf, size);
+    }
 }
 
 const RandoLocation *portRandoLocations(u32 *count) {
@@ -1287,7 +1734,7 @@ static void appendChecked(const RandoLocation *l, void *arg) {
 
 /* JSON for headless --rando-dump and the debug API: the derived inventory and the checked locations */
 EMSCRIPTEN_KEEPALIVE const char *port_rando_state(void) {
-    static char buf[32768];
+    static char buf[65536];
     char *o = buf, *end = buf + sizeof buf;
     const RandoInventory *v;
     if (gRandoGame == NULL) {
@@ -1328,6 +1775,27 @@ EMSCRIPTEN_KEEPALIVE const char *port_rando_state(void) {
         for (j = 0; j < n && end - o > 64; j++) {
             o += snprintf(o, end - o, "%s[%d,%d,%d,%d,%d]", j ? "," : "", sp[j * 5], sp[j * 5 + 1], sp[j * 5 + 2],
                           sp[j * 5 + 3], sp[j * 5 + 4]);
+        }
+    }
+    {
+        s32 lc[8];
+        mapRandoLevelCounts(lc);
+        o += snprintf(o, end - o, "],\"levelCounts\":[%d,%d,%d,%d,%d,%d,%d,%d", lc[0], lc[1], lc[2], lc[3], lc[4], lc[5],
+                      lc[6], lc[7]);
+    }
+    {
+        extern s32 gCurrentMap; /* src/global/450_main_loop.c */
+        s32 sc[4];
+        mapRandoSetupCounts(gCurrentMap, sc);
+        o += snprintf(o, end - o, "],\"setupCounts\":[%d,%d,%d,%d", sc[0], sc[1], sc[2], sc[3]);
+    }
+    o += snprintf(o, end - o, "],\"collectables\":[");
+    {
+        static s32 cl[512 * 4];
+        s32 n = mapRandoCollectables(cl, 512), j;
+        for (j = 0; j < n && end - o > 64; j++) {
+            o += snprintf(o, end - o, "%s[%d,%d,%d,%d]", j ? "," : "", cl[j * 4], cl[j * 4 + 1], cl[j * 4 + 2],
+                          cl[j * 4 + 3]);
         }
     }
     o += snprintf(o, end - o, "],\"objects\":[");
