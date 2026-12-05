@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import * as rando from '../../game/rando/play';
 import * as savefile from '../../shared/savefile';
 import { api, ApiError } from '../../shared/webauthn';
 import { confirmDialog, promptDialog } from '../dialogs';
@@ -36,6 +37,9 @@ function Tile({ s, load }: { s: Save; load: () => void }) {
   return (
     <div class="tile">
       <h3>{s.name}</h3>
+      {s.seed && (
+        <p class="muted seed">{'Randomizer seed ' + rando.hashLabel(s.seed.hash) + ' \u00b7 ' + s.seed.version}</p>
+      )}
       <p class="stats">{statsText(s.summary)}</p>
       <p class="muted">{'Last played ' + fmt(s.played_at)}</p>
       <div class="acts">
@@ -95,6 +99,7 @@ export function SavesPanel() {
   const [starting, setStarting] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const seedRef = useRef<HTMLInputElement>(null);
 
   const load = () => {
     api<{ saves: Save[] }>('GET', '/api/saves')
@@ -138,6 +143,30 @@ export function SavesPanel() {
       .then((r) => {
         nameIn.value = '';
         toast('Imported as \u201c' + r.save.name + '\u201d.');
+        load();
+      })
+      .catch(fail)
+      .then(() => setImporting(false));
+  };
+
+  // New randomizer save…: a DK64-Randomizer .lanky, checked and compiled here as the game page does (rando/play.ts)
+  const onSeed = () => {
+    const fileIn = seedRef.current!, nameIn = nameRef.current!;
+    const f = fileIn.files && fileIn.files[0];
+    fileIn.value = '';
+    if (!f) return;
+    setImporting(true);
+    f.text()
+      .then((text) => rando.activate(text))
+      .then((seed) =>
+        api<{ save: Save }>('POST', '/api/saves', {
+          name: nameIn.value.trim() || ('Seed ' + rando.hashLabel(seed.info.compiled.hash)).slice(0, 40),
+          seed: rando.saveSeed(seed),
+        }),
+      )
+      .then((r) => {
+        nameIn.value = '';
+        toast('Created \u201c' + r.save.name + '\u201d.');
         load();
       })
       .catch(fail)
@@ -188,6 +217,10 @@ export function SavesPanel() {
           {'Import save\u2026'}
         </button>
         <input ref={fileRef} type="file" accept=".eep,.srm" style="display:none" onChange={onImport} />
+        <button class="btn ghost" type="button" disabled={importing} onClick={() => seedRef.current!.click()}>
+          {'New randomizer save\u2026'}
+        </button>
+        <input ref={seedRef} type="file" accept=".lanky" style="display:none" onChange={onSeed} />
       </form>
       <div class="panel-grid" style="margin-top:10px">
         {saves && saves.map((s) => <Tile key={s.id} s={s} load={load} />)}

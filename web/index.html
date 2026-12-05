@@ -8,8 +8,14 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; color: #ccc; font: 14px system-ui, sans-serif; touch-action: none; overscroll-behavior: none; }
   #canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; background: #000; outline: none; }
-  #rom-drop { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+  #rom-drop { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; pointer-events: none; }
   #rom-drop[hidden] { display: none; }
+  #rom-choices { pointer-events: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  #rom-choices button, #rom-seed button { font: inherit; font-size: 13px; font-weight: 700; color: #111; background: #f5b400; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+  #rom-choices button + button { color: #f1f1f1; background: #2a2a2a; }
+  #rom-seed { pointer-events: auto; color: #aaa; font-size: 12px; display: flex; gap: 8px; align-items: center; }
+  #rom-seed button { color: #f1f1f1; background: #2a2a2a; padding: 4px 10px; font-size: 12px; }
+  #rom-note { pointer-events: auto; max-width: min(520px, 90vw); max-height: 40vh; overflow: auto; margin: 0; padding: 10px 14px; border-radius: 10px; background: #0a0a0a; border: 1px solid #2a2a2a; color: #bbb; font-size: 12px; white-space: pre-wrap; text-align: left; }
   #rom-zone { pointer-events: auto; width: min(280px, 80vmin); aspect-ratio: 1; box-sizing: border-box; padding: 16px;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
     border: 1px solid #2a2a2a; border-radius: 18px; background: #0a0a0a; color: inherit; font: inherit; text-align: center;

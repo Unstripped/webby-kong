@@ -119,7 +119,7 @@ target_include_directories(dk64_gl PRIVATE ${PORT_INCLUDES})
 # per-frontend port sources (#ifdef PORT_HEADLESS)
 set(PORT_FRONTEND_SRC
   ${CMAKE_SOURCE_DIR}/port/src/main.c ${CMAKE_SOURCE_DIR}/port/src/input.c ${CMAKE_SOURCE_DIR}/port/src/save.c
-  ${CMAKE_SOURCE_DIR}/port/src/ultra/ai.c)
+  ${CMAKE_SOURCE_DIR}/port/src/rando.c ${CMAKE_SOURCE_DIR}/port/src/ultra/ai.c)
 
 # CHECK_NULL_WRITES=0: wasm address 0 is RDRAM 0x80000000, which the game legitimately owns.
 set(LINK_COMMON

@@ -1,12 +1,13 @@
 import { useRef } from 'preact/hooks';
-import { loadFile } from './boot';
-import { drop, over, removed } from './romdrop';
+import { clearSeed, loadFile } from './boot';
+import { choose, drop, over, removed, seedLabel } from './romdrop';
 
 export function RomDropZone() {
   const input = useRef<HTMLInputElement>(null);
   if (removed.value) return null;
   const d = drop.value;
-  const disabled = d !== null && (d.state === 'loading' || d.state === 'failed');
+  const disabled = d !== null && (d.state === 'loading' || d.state === 'failed' || d.state === 'ask');
+  const idle = d !== null && (d.state === 'idle' || d.state === 'error');
   return (
     // z-index 5: above touch controls / debug panel (2-3), below the Esc menu and crash report (10)
     <div id="rom-drop" hidden={d === null} data-state={d?.state} class={over.value ? 'over' : undefined}>
@@ -27,13 +28,33 @@ export function RomDropZone() {
         </svg>
         <span aria-live="polite">
           <span id="rom-title">{over.value ? 'RELEASE TO INSERT' : d?.title}</span>
-          <span id="rom-detail">{over.value ? '.z64 · .n64 · .v64' : d?.detail}</span>
+          <span id="rom-detail">{over.value ? '.z64 · .n64 · .v64 · .lanky seed' : d?.detail}</span>
         </span>
       </button>
+      {d?.choices && (
+        <div id="rom-choices">
+          {d.choices.map((c) => (
+            <button type="button" key={c} onClick={() => choose(c)}>
+              {c}
+            </button>
+          ))}
+        </div>
+      )}
+      {d?.note && <pre id="rom-note">{d.note}</pre>}
+      {seedLabel.value && (
+        <div id="rom-seed">
+          <span>Randomizer seed {seedLabel.value}</span>
+          {idle && (
+            <button type="button" onClick={() => clearSeed()}>
+              Play without it
+            </button>
+          )}
+        </div>
+      )}
       <input
         type="file"
         id="rom"
-        accept=".z64,.n64,.v64"
+        accept=".z64,.n64,.v64,.lanky"
         hidden
         ref={input}
         onChange={(e) => {

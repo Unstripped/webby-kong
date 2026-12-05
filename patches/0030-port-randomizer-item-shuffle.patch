@@ -1,0 +1,798 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: webby-kong port <port@webby-kong.invalid>
+Date: Thu, 3 Dec 2026 00:35:10 -0700
+Subject: [PATCH] port: randomizer item shuffle
+
+
+diff --git a/src/global/104F0_eeprom.c b/src/global/104F0_eeprom.c
+index e16635a..b878967 100644
+--- a/src/global/104F0_eeprom.c
++++ b/src/global/104F0_eeprom.c
+@@ -627,8 +627,9 @@ void eepromValidateSaveSlots(void) {
+         sLanguageIndex = 0;
+         eepromSetField(0x1F, 0, 0, 0, sLanguageIndex);
+     }
+-    /* PORT: a seed's save is marked with the seed (port/src/rando.c); its area starts past the signature */
+-    portRandoEepromBind(sEepromSlotBuffer, ((EEPROM_GLOBAL_BIT_OFFSET + 0x207) & ~7) / 8 + strlen(gSaveSignature) + 1);
++    /* PORT: a seed's save is marked with the seed (port/src/rando.c), and saved at once when newly marked; its area
++     * starts past the signature */
++    failed |= portRandoEepromBind(sEepromSlotBuffer, ((EEPROM_GLOBAL_BIT_OFFSET + 0x207) & ~7) / 8 + strlen(gSaveSignature) + 1);
+     if (failed != 0) {
+         eepromDispatchCommand(1);
+     }
+diff --git a/src/global/135D30_flags.c b/src/global/135D30_flags.c
+index 37d07a8..1e824fc 100644
+--- a/src/global/135D30_flags.c
++++ b/src/global/135D30_flags.c
+@@ -250,6 +250,37 @@ void flagSetForMapObject(s16 map, s16 id) {
+     }
+ }
+ 
++/* PORT: the flag of a setup object's pickup in gMapObjectFlags, -1 when it has none (port/src/rando.c) */
++s32 flagMapObjectLookup(s32 map, s32 id) {
++    s32 i;
++
++    for (i = 0; i < (s32)(sizeof(gMapObjectFlags) / sizeof(gMapObjectFlags[0])); i++) {
++        if (map == gMapObjectFlags[i].map && id == gMapObjectFlags[i].id) {
++            return gMapObjectFlags[i].flag;
++        }
++    }
++    return -1;
++}
++
++/* PORT: the flag flagSetForMapObject sets for (map, id): a setup object's, or a collected actor's (flagTempRegister).
++ * *found = 0 when it sets none. */
++s32 flagLookupForMapObject(s16 map, s16 id, s32 *found) {
++    s32 i;
++
++    *found = 1;
++    i = flagMapObjectLookup(map, id);
++    if (i >= 0) {
++        return i;
++    }
++    for (i = 0; i < 0x18; i++) {
++        if (gFlagTempEntries[i].active != 0 && map == gFlagTempEntries[i].map && id == gFlagTempEntries[i].id) {
++            return gFlagTempEntries[i].flag;
++        }
++    }
++    *found = 0;
++    return -1;
++}
++
+ s32 flagGetForMapObject(s16 map, s16 id) {
+     s32 i;
+     s32 n = sizeof(gMapObjectFlags) / sizeof(gMapObjectFlags[0]);
+diff --git a/src/global/36880_model_slot.c b/src/global/36880_model_slot.c
+index e830924..6980a19 100644
+--- a/src/global/36880_model_slot.c
++++ b/src/global/36880_model_slot.c
+@@ -305,17 +305,24 @@ void modelSlotsLoadMap(u8 *mapData, s32 map, u8 checkSaved, u16 saveIndex, u8 sa
+                 if (found == 0 && modelSkipListContains(entry->modelType) == 0 &&
+                     flagGetForMapObject(gCurrentMap, entry->mapObjectId) == 0 &&
+                     modelTypeAllowedOnMap(entry->modelType, map) != 0) {
++                    /* PORT: a seed location's object shows the location's item (port/src/rando.c) */
++                    s16 shownType = entry->modelType;
++                    f32 shownScale = entry->scale;
++
++                    if (gRandoGame != NULL) {
++                        portRandoObjectModel(gCurrentMap, entry->mapObjectId, &shownType, &shownScale);
++                    }
+                     gModelSlots[outCount].x = entry->x;
+                     gModelSlots[outCount].y = entry->y;
+                     gModelSlots[outCount].z = entry->z;
+-                    gModelSlots[outCount].scale = entry->scale;
++                    gModelSlots[outCount].scale = shownScale;
+                     gModelSlots[outCount].rotX = entry->rotX;
+                     gModelSlots[outCount].rotY = entry->rotY;
+                     gModelSlots[outCount].rotZ = entry->rotZ;
+                     gModelSlots[outCount].yOffset = entry->yOffset;
+                     gModelSlots[outCount].csModelId = entry->mapObjectId;
+-                    result = modelSlotInit(outCount, entry->modelType, entry->x, entry->y, entry->z,
+-                                           entry->rotX, entry->rotY, entry->rotZ, entry->scale, entry->yOffset,
++                    result = modelSlotInit(outCount, shownType, entry->x, entry->y, entry->z,
++                                           entry->rotX, entry->rotY, entry->rotZ, shownScale, entry->yOffset,
+                                            entry->flags, entry->light, &renderList);
+                     modelFlagsApplyState(gCurrentMap, gModelSlots[outCount].csModelId, &gModelSlots[outCount].flags);
+                     gCsModelIds[entry->mapObjectId] = result;
+diff --git a/src/global/3C10_map_transition.c b/src/global/3C10_map_transition.c
+index ab350c4..55f2ef4 100644
+--- a/src/global/3C10_map_transition.c
++++ b/src/global/3C10_map_transition.c
+@@ -858,6 +858,65 @@ void mapRandoNewFile(void) {
+     gPlayerCharacterId[0] = gRandoGame->startingKong;
+ }
+ 
++extern ModelSlot *gModelSlots;
++extern s32 gModelSlotCount;
++
++/* the current map's setup objects that are seed locations (headless --rando-dump): per object its map object id, the
++ * model it shows and its position; returns the count */
++s32 mapRandoObjects(s32 *out, s32 max) {
++    s32 i;
++    s32 n = 0;
++
++    for (i = 0; i < gModelSlotCount && n < max; i++) {
++        if (portRandoLocationByObject(gCurrentMap, gModelSlots[i].csModelId) != NULL) {
++            out[n * 5 + 0] = gModelSlots[i].csModelId;
++            out[n * 5 + 1] = gModelSlots[i].modelType;
++            out[n * 5 + 2] = (s32)gModelSlots[i].x;
++            out[n * 5 + 3] = (s32)gModelSlots[i].y;
++            out[n * 5 + 4] = (s32)gModelSlots[i].z;
++            n++;
++        }
++    }
++    return n;
++}
++
++/* headless --rando-poke (tests): what the game does for the seed location of `flag` without playing to it. spawn: the
++ * location's vanilla reward actor appears at the player (as a barrel, boss, arena, kasplat or dirt patch spawns it);
++ * else the flag is set (as the medal, company coin and cutscene rewards do). */
++void mapRandoDebugReward(s32 flag, s32 spawn) {
++    static const s16 kBlueprintActors[5] = { 0x4E, 0x4B, 0x4D, 0x4F, 0x4C };
++    const RandoLocation *l = portRandoLocationByFlag(flag);
++    s32 type;
++
++    if (l == NULL || gPrimaryPlayerActor == NULL) {
++        return;
++    }
++    if (!spawn) {
++        flagSet(flag, 1, 0);
++        return;
++    }
++    switch (l->oldType) {
++    case 4: /* Types Blueprint: a kasplat's, its kong in the flag */
++        type = kBlueprintActors[(flag - 0x1D5) % 5];
++        break;
++    case 6: /* Key */
++        type = 0x48;
++        break;
++    case 7: /* Crown */
++        type = 0x56;
++        break;
++    case 17: /* RainbowCoin */
++        type = 0x8C;
++        break;
++    default:
++        type = 0x2D;
++        break;
++    }
++    /* a golden banana reward bounces out (state 2, as the Japes boulder's); the others appear as the boss's does */
++    actorSpawnNodeEntryScaled(type, gPrimaryPlayerActor->x, gPrimaryPlayerActor->y + 10.0f, gPrimaryPlayerActor->z, 0,
++                              type == 0x2D ? 2 : 1, flag, NULL);
++}
++
+ void mapTransitionToPreviousOrExit(void) {
+     s32 targetMap;
+     s32 exitIndex;
+diff --git a/src/global/42630_cutscene_interp.c b/src/global/42630_cutscene_interp.c
+index cfd41a3..01a1530 100644
+--- a/src/global/42630_cutscene_interp.c
++++ b/src/global/42630_cutscene_interp.c
+@@ -702,6 +702,7 @@ extern u8 gPlayerCount;
+ extern u8 gCurrentPlayerIndex;
+ extern u8 gGameMode;
+ extern s16 gPreviousMap;
++extern s32 gCurrentMap;
+ 
+ #define CS_COND_PLAYER ((CsCondPlayer *)gPlayerSlots)
+ 
+@@ -793,6 +794,11 @@ u8 csCondEval(CsCond *cond, CsState *cs, s16 csId) {
+         break;
+     case 0x2D:
+         ret = flagGet(cond->arg[0], 0);
++        /* PORT: with a seed, Helm's coin door asks for the company coins held (port/src/rando.c), not the coin
++         * locations checked */
++        if (gRandoGame != NULL && gCurrentMap == 0x11 && (cond->arg[0] == 0x84 || cond->arg[0] == 0x17B)) {
++            ret = (portRandoInventory()->companyCoins >> (cond->arg[0] == 0x84 ? 0 : 1)) & 1;
++        }
+         break;
+     case 0x36:
+         ret = flagGet(cond->arg[0], 2);
+diff --git a/src/global/450_main_loop.c b/src/global/450_main_loop.c
+index bb3d706..7ceb372 100644
+--- a/src/global/450_main_loop.c
++++ b/src/global/450_main_loop.c
+@@ -448,12 +448,22 @@ void mainThreadLoop(void *arg) {
+                 gMapLoadPauseFrames = 8;
+             }
+         }
+-        /* port quicksave: start a requested resume once the EEPROM is read and no transition is pending */
+-        if (gPortResume.pending && gEepromLoaded == 1 && (gGameMode == 0 || gGameMode == 1) && !(gScreenRenderFlags & 1)
++        /* port quicksave: start a requested resume once the EEPROM is read and validated (the thread is idle: a blank
++         * EEPROM's reset and validation reload the slot buffer) and no transition is pending */
++        if (gPortResume.pending && gEepromLoaded == 1 && gPortEepromQueued == 0 && (gGameMode == 0 || gGameMode == 1) && !(gScreenRenderFlags & 1)
+             && !(gGlobalPauseFlags & 0x100)) {
+             gPortResume.pending = 0;
+             menuStartGameAtResume();
+         }
++        /* port headless --rando-poke (tests): a seed location's reward, on this thread (it plays sounds, spawns) */
++        if (gRandoGame != NULL) {
++            s32 pokeSpawn;
++            s32 pokeFlag = portRandoTakePoke(&pokeSpawn);
++
++            if (pokeFlag >= 0) {
++                mapRandoDebugReward(pokeFlag, pokeSpawn);
++            }
++        }
+         /* port dashboard exit (web/menu.js): the pause menu's Save, outside transitions */
+         if (gPortSaveRequest && gEepromLoaded == 1 && (gGameMode == 0 || gGameMode == 1) && !(gScreenRenderFlags & 1)
+             && !(gGlobalPauseFlags & 0x100)) {
+diff --git a/src/global/478F0_cutscene_cmds.c b/src/global/478F0_cutscene_cmds.c
+index 0be8a0f..52412da 100644
+--- a/src/global/478F0_cutscene_cmds.c
++++ b/src/global/478F0_cutscene_cmds.c
+@@ -4016,6 +4016,10 @@ u8 csCondKongHasHubItems(CsState *cs, s16 csId, s16 b, s16 c) {
+ 
+ 
+ u8 csCondCountFlags261Ge4(CsState *cs, s16 csId, s16 b, s16 c) {
++    /* PORT: with a seed, the crowns held (port/src/rando.c), not the arenas won */
++    if (gRandoGame != NULL) {
++        return portRandoInventory()->crowns >= 4;
++    }
+     return flagCountRange(0x261, 0xA, 0) >= 4;
+ }
+ 
+diff --git a/src/global/AA960_pickup_drops.c b/src/global/AA960_pickup_drops.c
+index fe3a7d9..3ffb50b 100644
+--- a/src/global/AA960_pickup_drops.c
++++ b/src/global/AA960_pickup_drops.c
+@@ -20,6 +20,11 @@
+ #include "proto/global/CC800_player_setup.h"
+ #include "proto/global/F9450_grid_nodes.h"
+ #include "proto/global/FCCD0_slot_queue.h"
++#include "proto/global/3C10_map_transition.h"
++
++static s32 actorRandoDropFlag(s32 spawnType); /* PORT */
++extern u8 gCurrentWorldId;
++extern s32 gCurrentMap;
+ 
+ typedef struct SfxTableEntry {
+     /* 0x0 */ u16 actorType;
+@@ -127,7 +132,9 @@ void sfxSpawnTableNodes(Actor *actor) {
+     }
+     yawStep = 0xFFF / gActorSpawnSfxTable[i].spawnCount;
+     for (j = 0; j < gActorSpawnSfxTable[i].spawnCount; j++) {
+-        actorSpawnNodeEntryScaled(gActorSpawnSfxTable[i].spawnType, actor->x, actor->y, actor->z, yaw, 1, -1, 0);
++        /* PORT: a kasplat's blueprint drop is a seed location (its flag: the kasplat's kong, this level) */
++        actorSpawnNodeEntryScaled(gActorSpawnSfxTable[i].spawnType, actor->x, actor->y, actor->z, yaw, 1,
++                                  actorRandoDropFlag(gActorSpawnSfxTable[i].spawnType), 0);
+         yaw += yawStep;
+     }
+ }
+@@ -141,11 +148,81 @@ typedef struct BounceSpawnConfig {
+     /* 0x0C */ f32 padC[5];
+ } BounceSpawnConfig; /* size = 0x20 */
+ 
++/* PORT: a reward spawned under a seed location's flag shows the location's item: true to spawn `*actorType`, false when
++ * the reward was given at once (an item no actor shows; boss and arena rewards keep their own actor as its stand-in,
++ * since picking that up ends the fight). The boss arena placements are base-hack's (item rando/spawning.c
++ * spawnBossReward): sprite pickups would sink in the Dogadon lava, and some boss reward states suit only the key. */
++static s32 actorRandoReward(s16 *actorType, f32 *x, f32 *y, f32 *z, s32 *initialState, s32 flagId) {
++    const RandoLocation *l = portRandoLocationByFlag(flagId);
++    s32 type;
++    s32 sprite;
++
++    if (l == NULL) {
++        return 1;
++    }
++    type = portRandoItemActor(&l->item);
++    if (type == 0) {
++        if (*actorType == 0x48 || *actorType == 0x56) {
++            return 1;
++        }
++        if (l->item.type == RANDO_ITEM_MEDAL) {
++            effectShowBananaMedalIcon();
++        }
++        if (l->item.type != RANDO_ITEM_NONE) {
++            sfxAllocateChannel(0x12, 1.0f);
++        }
++        flagSet(flagId, 1, 0);
++        return 0;
++    }
++    /* the reward state of a bouncing 3D pickup (golden banana, key, crown) doesn't start a sprite pickup's bounce (it
++     * would never become collectable), and a sprite's sinks a 3D one: 1 starts a sprite, 2 a 3D pickup */
++    sprite = type != 0x2D && type != 0x48 && type != 0x56;
++    if (sprite != (*actorType != 0x2D && *actorType != 0x48 && *actorType != 0x56)) {
++        *initialState = sprite ? 1 : 2;
++    }
++    if (*actorType == 0x48 && type != 0x48) {
++        if (sprite && (gCurrentMap == 0x53 || gCurrentMap == 0xC5)) {
++            *initialState = 1;
++            *x = 475.0f;
++            *y = 215.0f;
++            *z = 750.0f;
++        } else if (gCurrentMap == 0x6F) {
++            *initialState = 100;
++        }
++    }
++    if (*actorType == 0x48 && (gCurrentMap == 0x9A || gCurrentMap == 0xC4)) {
++        *initialState = 1;
++    }
++    *actorType = type;
++    return 1;
++}
++
++/* PORT: the seed location of a kasplat's blueprint drop: flag 0x1D5 + 5 * level + kong; -1 when not a seed location */
++static s32 actorRandoDropFlag(s32 spawnType) {
++    static const s16 kBlueprintActors[5] = { 0x4E, 0x4B, 0x4D, 0x4F, 0x4C };
++    s32 k;
++    s32 flag;
++
++    if (gRandoGame == NULL) {
++        return -1;
++    }
++    for (k = 0; k < 5; k++) {
++        if (spawnType == kBlueprintActors[k]) {
++            flag = flagGridIndex(0x1D5, mapGetHubWorldIndex(gCurrentWorldId, 1), k);
++            return portRandoLocationByFlag(flag) != NULL ? flag : -1;
++        }
++    }
++    return -1;
++}
++
+ void actorSpawnNodeEntryScaled(s16 actorType, f32 x, f32 y, f32 z, s32 yaw, s32 initialState, s32 flagId, Actor *extraParam) {
+     s32 pad;
+     BounceSpawnConfig config;
+     f32 scale;
+ 
++    if (gRandoGame != NULL && flagId >= 0 && !actorRandoReward(&actorType, &x, &y, &z, &initialState, flagId)) {
++        return; /* PORT */
++    }
+     scale = 0.15f;
+     if (gGlobalCutsceneFlags & 0x10) {
+         scale *= 2.0f;
+@@ -435,7 +512,9 @@ void actorDropBounceExpireUpdate(f32 floorOffset) {
+                 if (gCurrentActor->actorType == 0x8C) {
+                     state->collectable = 1;
+                 }
+-                if (gCurrentActor->actorType != 0x6E && gCurrentActor->actorType != 0x8C && !(gGlobalOverlayFlags & 0x4000) && gCurrentActor->dropMode != 2) {
++                /* PORT: a seed location's item stays until picked up (base-hack's item despawn check) */
++                if (gCurrentActor->actorType != 0x6E && gCurrentActor->actorType != 0x8C && !(gGlobalOverlayFlags & 0x4000) && gCurrentActor->dropMode != 2 &&
++                    portRandoLocationByFlag(state->flagId) == NULL) {
+                     state->expireTimer = 0x64;
+                     gCurrentActor->state = 3;
+                 } else {
+diff --git a/src/global/ACDC0_pause_menu.c b/src/global/ACDC0_pause_menu.c
+index f839c75..65bb1ef 100644
+--- a/src/global/ACDC0_pause_menu.c
++++ b/src/global/ACDC0_pause_menu.c
+@@ -1370,6 +1370,21 @@ void hudPauseMenuRefreshTotals(void) {
+     gPauseCollectibleCounts[6] = flagGet(0x84, 0);
+     gPauseCollectibleCounts[4] = flagGet(0x17B, 0);
+     gPauseCollectibleCounts[7] = flagCountRange(0x1FD, 0x28, 0);
++    /* PORT: with a seed, what the file holds of the shuffled items (port/src/rando.c), not the locations checked */
++    if (gRandoGame != NULL) {
++        const RandoInventory *inv;
++
++        portRandoInventoryDirty(); /* the file select counts each file's flags in turn */
++        inv = portRandoInventory();
++        gPauseCollectibleCounts[1] = inv->crowns;
++        gPauseCollectibleCounts[2] = 0;
++        for (i = 0; i < 8; i++) {
++            gPauseCollectibleCounts[2] += (inv->keys >> i) & 1;
++        }
++        gPauseCollectibleCounts[3] = inv->medals;
++        gPauseCollectibleCounts[4] = (inv->companyCoins >> 1) & 1;
++        gPauseCollectibleCounts[6] = inv->companyCoins & 1;
++    }
+     sPauseKongUnlocked[0] = 1;
+     for (i = 0; i < 4; i++) {
+         D_80750531[i] = flagGet(D_807505B2[i - 1], 0);
+diff --git a/src/global/C1E70_rings.c b/src/global/C1E70_rings.c
+index 0bb3fbe..1c5bf0b 100644
+--- a/src/global/C1E70_rings.c
++++ b/src/global/C1E70_rings.c
+@@ -80,7 +80,8 @@ void actorNodeRingSpawnRings(void) {
+             ring->timer = 0;
+             ring->node = gCurrentActor;
+             ring->ringIdx = i;
+-            if (flagGet(gWorldClearedFlags[i], 0) != 0) {
++            /* PORT: with a seed, the keys held (port/src/rando.c), not the bosses beaten */
++            if (gRandoGame != NULL ? (portRandoInventory()->keys >> i) & 1 : flagGet(gWorldClearedFlags[i], 0) != 0) {
+                 activeRingIdx = i;
+                 activeRingActor = gSpawnedActor;
+                 activeRingActor->state = 5;
+diff --git a/src/global/F9450_grid_nodes.c b/src/global/F9450_grid_nodes.c
+index f932fd8..92c9c12 100644
+--- a/src/global/F9450_grid_nodes.c
++++ b/src/global/F9450_grid_nodes.c
+@@ -75,7 +75,8 @@ typedef struct GridActiveNode {
+     f32 startY;
+     f32 startZ;
+     u8 started;
+-    u8 pad11[3];
++    u8 pad11;
++    s16 randoFlag; // PORT: the seed location this pickup checks (-1: none), set as it starts
+     f32 progress;
+     u8 delay;
+     u8 playSound;
+@@ -107,8 +108,18 @@ typedef struct DelayedSpawn {
+     s32 timer;
+ } DelayedSpawn; // size = 0x14
+ 
++// PORT: DK64-Randomizer seed locations among the pickups (defined at the end of the file)
++static s32 gridRandoCoinNode(s16 mapObjectId);
++static s32 gridRandoPickupFlag(s16 tableIndex);
++static void gridRandoPickupEffects(s16 modelType, u8 playerIndex, s16 flag);
++static void gridRandoArrive(u8 playerIndex, s16 modelType);
++static void gridRandoVanillaRow(GridNode *node, s16 mapObjectId, ModelAssetEntry *entries, s32 entryCount);
++static s32 gridRandoActorAnyKong(Actor *actor);
++static u8 sGridRandoAnyKong; /* gridAddModelNode: the node is a seed location's item, for any kong */
++
+ // This TU's .data (0x80753EF0-0x8075427C + 4-byte TU pad), in address order.
+-GridTypeEntry gGridTypeTable[42] = {
++// PORT: two more rows, 0x2C: the company coins, for seed locations that show one (gridBuildNodeLists)
++GridTypeEntry gGridTypeTable[44] = {
+     { 0xD, 0, 0, 0.08f, 0.95f, 0x2, 0x0, 0, 0 },
+     { 0xA, 0, 0, 0.08f, 0.95f, 0x3, 0x0, 0, 0 },
+     { 0x1F, 0, 0, 0.08f, 0.95f, 0x6, 0x0, 0, 0 },
+@@ -151,6 +162,8 @@ GridTypeEntry gGridTypeTable[42] = {
+     { 0x1D1, -1, 0, 0.08f, 0.95f, 0x0, 0x76, 0, 0 },
+     { 0x1D2, 1, 0, 0.08f, 0.95f, 0x0, 0x7A, 0, 0 },
+     { 0x288, 8, 0, 0.08f, 0.95f, 0x0, 0x2D, 8, 4 },
++    { 0x48, -1, 0, 0.08f, 0.95f, 0x0, 0x0, 0, 0 },
++    { 0x28F, -1, 0, 0.08f, 0.95f, 0x0, 0x0, 0, 0 },
+ };
+ u8 gKongAbilityEnergyMoveLevel[8] = { 2, 2, 3, 1, 1, 0, 0, 0 }; // per-kong move level needed for ability energy
+ DelayedSpawn *gDelayedSpawnQueue = NULL;
+@@ -244,6 +257,11 @@ void gridBuildNodeLists(void) {
+         type = typeEntry->modelType;
+         cursor = 0;
+         while (modelSlotFindByType(type, &cursor, &posX, &posY, &posZ, &modelId, &mapObjectId) != 0) {
++            /* PORT: company coin models are pickups only where a seed location shows one (the coins' own objects
++             * keep their scripts) */
++            if ((type == 0x48 || type == 0x28F) && !gridRandoCoinNode(mapObjectId)) {
++                continue;
++            }
+             node = heapAlloc(sizeof(GridNode));
+             node->x = posX;
+             node->y = posY;
+@@ -256,6 +274,11 @@ void gridBuildNodeLists(void) {
+             node->playSound = 1;
+             node->collisionOverride = 0;
+             node->typeIndex = i;
++            /* PORT: a seed location's object shows its item but is reached, and restricted to kongs, as the vanilla
++             * item there (its grid row: reach and required kong; gridCheckNodeCondition takes that row's model) */
++            if (gRandoGame != NULL && entryCount > 0) {
++                gridRandoVanillaRow(node, mapObjectId, entries, entryCount);
++            }
+             if (modelTypeIsCounted(typeEntry->modelType) != 0) {
+                 found = 0;
+                 idx = 0;
+@@ -448,7 +471,7 @@ void gridAddModelNode(s16 modelSlot, s16 modelType, s16 delay, u8 playSound, u8
+         node->z = z;
+         node->modelSlot = modelSlot;
+         typeIndex = gridTypeEntryIndex(modelType);
+-        node->requiredActorType = gGridTypeTable[typeIndex].requiredActorType;
++        node->requiredActorType = sGridRandoAnyKong ? 0 : gGridTypeTable[typeIndex].requiredActorType; /* PORT */
+         node->modelType = modelType;
+         node->collected = 0;
+         node->delay = delay;
+@@ -517,7 +540,11 @@ void gridFreeAllActiveNodes(void) {
+     node = gGridActiveNodes;
+     while (node != NULL) {
+         next = node->next;
+-        gridCollectItem(0, node->modelType, node->collisionOverride);
++        if (node->randoFlag >= 0) {
++            gridRandoArrive(0, node->modelType); /* PORT: given as it started */
++        } else {
++            gridCollectItem(0, node->modelType, node->collisionOverride);
++        }
+         modelSlotFreeByIndex(node->modelSlot, 1);
+         heapFree(node);
+         node = next;
+@@ -536,6 +563,7 @@ GridActiveNode *gridActiveNodeCreate(GridNode *src) {
+     node->modelType = src->modelType;
+     node->playSound = src->playSound;
+     node->collisionOverride = src->collisionOverride;
++    node->randoFlag = -1;
+     return node;
+ }
+ 
+@@ -813,7 +841,7 @@ void gridCollectNodesInBounds(GridNode *node, u8 playerIndex, GridBounds *bounds
+             (dist < gGridTypeTable[node->typeIndex].radius + bounds->radius) &&
+             ((node->requiredActorType == 0) || (player->actorType == node->requiredActorType)) &&
+             (modelSlotIsAlphaVisible(node->modelSlot) != 0) &&
+-            (gridCheckNodeCondition(node->modelSlot, playerIndex, node->modelType) != 0)) {
++            (gridCheckNodeCondition(node->modelSlot, playerIndex, gGridTypeTable[node->typeIndex].modelType) != 0)) { // PORT: the row's model (a seed object's vanilla item)
+             node->collected = 1;
+             modelSlotFreeNestedBuffer(node->modelSlot, 1);
+             if (node->flagIndex != -1) {
+@@ -1010,8 +1038,14 @@ void gridUpdatePlayerNodes(u8 playerIndex) {
+                     guMtxXFML(mtx, vx, vy, vz, &node->startX, &node->startY, &node->startZ);
+                     node->started = 1;
+                     modelSlotSetTranslucent(node->modelSlot, 1, 0);
++                    /* PORT: a seed location's pickup: its item (the one shown) is given as it starts, through its flag */
++                    node->randoFlag = gridRandoPickupFlag(csModelSlotGetTableIndex(node->modelSlot));
+                     if (node->playSound != 0) {
+-                        playerStateHandleSoundEffects(node->modelType, playerIndex);
++                        if (node->randoFlag >= 0) {
++                            gridRandoPickupEffects(node->modelType, playerIndex, node->randoFlag);
++                        } else {
++                            playerStateHandleSoundEffects(node->modelType, playerIndex);
++                        }
+                     }
+                     if ((slot >= 0) && !(gGlobalOverlayFlags & 0x4000) && ((slot != 0xB) || !(gGlobalOverlayFlags & 0x10000000))) {
+                         slotQueueUpdate(gridResolveQueueSlot(slot, node->modelType, node->collisionOverride), 0, 0);
+@@ -1030,6 +1064,9 @@ void gridUpdatePlayerNodes(u8 playerIndex) {
+                         gCollectedTableIndexCount++;
+                         flagSetForMapObject(gCurrentLevelIndex, tableIndex);
+                     }
++                    if (node->randoFlag >= 0) {
++                        flagSet(node->randoFlag, 1, 0); /* PORT: also for objects outside gMapObjectFlags */
++                    }
+                 }
+                 slotQueueGetPosition(slot, &px, &py, &pz);
+                 fx = ((px - node->startX) * node->progress) + node->startX;
+@@ -1040,7 +1077,11 @@ void gridUpdatePlayerNodes(u8 playerIndex) {
+                 typeEntry = &gGridTypeTable[idx];
+                 node->progress += typeEntry->speed;
+                 if ((node->progress > typeEntry->limit) || (typeEntry->queueSlot == -2)) {
+-                    gridCollectItem(playerIndex, node->modelType, node->collisionOverride);
++                    if (node->randoFlag >= 0) {
++                        gridRandoArrive(playerIndex, node->modelType); /* PORT */
++                    } else {
++                        gridCollectItem(playerIndex, node->modelType, node->collisionOverride);
++                    }
+                     modelSlotFreeByIndex(node->modelSlot, 1);
+                     if (prev != NULL) {
+                         prev->next = node->next;
+@@ -1185,7 +1226,8 @@ void gridCollectActorsInRange(u8 playerIndex) {
+             if (gGridTypeTable[typeIndex].actorType != 0) {
+                 for (i = 0; i < gActiveActorCount; i++) {
+                     actor = gActiveActors[i].actor;
+-                    if ((gGlobalPauseFlags & 0x10000) && (gGridTypeTable[typeIndex].actorType == actor->actorType) && ((gGridTypeTable[typeIndex].requiredActorType == 0) || (gGridTypeTable[typeIndex].requiredActorType == player->actorType))) {
++                    /* PORT: any kong picks up a seed location's item actor (gridRandoActorAnyKong) */
++                    if ((gGlobalPauseFlags & 0x10000) && (gGridTypeTable[typeIndex].actorType == actor->actorType) && ((gGridTypeTable[typeIndex].requiredActorType == 0) || (gGridTypeTable[typeIndex].requiredActorType == player->actorType) || gridRandoActorAnyKong(actor))) {
+                         node = gGridPlayerExtraBounds[playerIndex];
+                         found = gGridTypeTable[typeIndex].radius + gGridPlayerBounds[playerIndex].radius - 1.0f > camDistance3D(actor->x, gGridTypeTable[typeIndex].yOffset + actor->y, actor->z, gGridPlayerBounds[playerIndex].x, gGridPlayerBounds[playerIndex].y, gGridPlayerBounds[playerIndex].z);
+                         while ((found == 0) && (node != NULL)) {
+@@ -1255,7 +1297,9 @@ void gridCollectActorsInRange(u8 playerIndex) {
+                                     flagTempRegister(gCurrentLevelIndex, tableIndex, pickupState->flagId, flagLookupValueById(pickupState->flagId));
+                                     tableIndex = csModelSlotGetTableIndex(modelSlot);
+                                     modelFlagsApplyState(gCurrentLevelIndex, tableIndex, &gModelSlots[hashTableLookup(modelSlot)].flags);
++                                    sGridRandoAnyKong = gridRandoActorAnyKong(actor); /* PORT */
+                                     gridAddModelNode(modelSlot, gGridTypeTable[typeIndex].modelType, 0, 1, 0, isGlobal);
++                                    sGridRandoAnyKong = 0;
+                                     actor->parentActor = NULL;
+                                 }
+                                 actorDespawn(actor);
+@@ -1359,3 +1403,138 @@ void playerStateHandleSoundEffects(s16 modelType, u8 playerIndex) {
+         break;
+     }
+ }
++
++/* ---- PORT: DK64-Randomizer seed locations among the pickups (port/src/rando.c) ----
++ * A location's object or reward actor shows the location's item (36880_model_slot.c, AA960_pickup_drops.c). Picking it
++ * up sets the location's flag as it starts flying, and the flag hook gives the item (gridRandoGive): the counters the
++ * item has, the rest derived from the checked locations. The vanilla per-model effects (gridCollectItem) are skipped. */
++
++/* a company coin model is a pickup at a seed location that shows one, not at the coins' own objects */
++static s32 gridRandoCoinNode(s16 mapObjectId) {
++    const RandoLocation *l = portRandoLocationByObject(gCurrentMap, mapObjectId);
++
++    return l != NULL && l->oldType != 26 && l->oldType != 27; /* Types NintendoCoin, RarewareCoin */
++}
++
++/* the seed location a starting pickup checks, -1 when none: a setup object's (gMapObjectFlags, else the seed's own
++ * (map, object) record), or a collected actor's flag (flagTempRegister) */
++static s32 gridRandoPickupFlag(s16 tableIndex) {
++    const RandoLocation *l;
++    s32 found;
++    s32 flag;
++
++    if (gRandoGame == NULL) {
++        return -1;
++    }
++    flag = flagLookupForMapObject(gCurrentLevelIndex, tableIndex, &found);
++    if (!found) {
++        l = portRandoLocationByObject(gCurrentMap, tableIndex);
++        return l != NULL ? l->flag : -1;
++    }
++    return (flag >= 0 && portRandoLocationByFlag(flag) != NULL) ? flag : -1;
++}
++
++/* the golden banana dance, where the player can do it (as playerStateHandleSoundEffects checks) */
++static void gridRandoDance(void) {
++    f32 y = gPrimaryPlayerActor->y;
++
++    if (((y - gPrimaryPlayerActor->floorY) < 100.0f) && (gPrimaryPlayerActor->state != 0x63) &&
++        (!(gPrimaryPlayerActor->contactFlags & 4) || !((gPrimaryPlayerActor->waterY - y) > 20.0f))) {
++        playerStateQueueCallback(0x29, NULL, gActivePlayerState->playerIndex);
++    }
++}
++
++/* the pickup's sound and the player's reaction: a boss's reward ends the fight and a battle arena's leaves the arena,
++ * whatever the item; elsewhere a key or crown gets the golden banana dance (their own callbacks leave the map) */
++static void gridRandoPickupEffects(s16 modelType, u8 playerIndex, s16 flag) {
++    const RandoLocation *l = portRandoLocationByFlag(flag);
++
++    if (l->kind == RANDO_LOC_FLAG && l->oldType == 6) { /* Types Key: a boss's */
++        sfxAllocateChannel(0x12, 1.0f);
++        playerStateQueueCallback(0x41, NULL, gActivePlayerState->playerIndex);
++        if (modelType == 0x90) {
++            effectShowBananaMedalIcon();
++        }
++        return;
++    }
++    if (l->oldType == 7) { /* Types Crown */
++        sfxAllocateChannel(0x12, 1.0f);
++        playerStateQueueCallback(0x42, NULL, gActivePlayerState->playerIndex);
++        if (modelType == 0x18D) {
++            effectShowCrownIcon();
++        } else if (modelType == 0x90) {
++            effectShowBananaMedalIcon();
++        }
++        return;
++    }
++    switch (modelType) {
++    case 0x13C:
++    case 0x18D:
++    case 0x48:
++    case 0x28F:
++        sfxAllocateChannel(0x12, 1.0f);
++        if (modelType == 0x18D) {
++            effectShowCrownIcon();
++        }
++        gridRandoDance();
++        break;
++    default:
++        playerStateHandleSoundEffects(modelType, playerIndex);
++        break;
++    }
++}
++
++/* the pickup reached its HUD slot: the item was given as it started */
++static void gridRandoArrive(u8 playerIndex, s16 modelType) {
++    eepromSavePlayerData();
++}
++
++/* receiving an item: what the counters and effects the file's derived holdings don't cover do */
++void gridRandoGive(u8 playerIndex, const RandoItem *item) {
++    s32 i;
++
++    switch (item->type) {
++    case RANDO_ITEM_GB:
++        slotQueueAddValue(8, playerIndex, 1); /* the current kong's, in the current level (as base-hack) */
++        break;
++    case RANDO_ITEM_RAINBOW:
++        for (i = 0; i < 5; i++) {
++            gPlayerInventoryTable[playerIndex].kong[i].coins += 5;
++        }
++        cutsceneStartFlag16CPath();
++        break;
++    case RANDO_ITEM_JUNK:
++        playerAddHealthDelta(playerIndex, 1);
++        break;
++    default:
++        break;
++    }
++    portRandoInventoryDirty();
++}
++
++/* a seed location's object: the grid row of the vanilla item there (its setup entry's model), when it has one */
++static void gridRandoVanillaRow(GridNode *node, s16 mapObjectId, ModelAssetEntry *entries, s32 entryCount) {
++    s32 i;
++    s32 row;
++
++    if (portRandoLocationByObject(gCurrentMap, mapObjectId) == NULL) {
++        return;
++    }
++    for (i = 0; i < entryCount; i++) {
++        if (entries[i].mapObjectId == mapObjectId) {
++            for (row = 0; row < (s32)(sizeof(gGridTypeTable) / sizeof(gGridTypeTable[0])); row++) {
++                if (gGridTypeTable[row].modelType == entries[i].modelType) {
++                    node->typeIndex = row;
++                    node->requiredActorType = gGridTypeTable[row].requiredActorType;
++                    break;
++                }
++            }
++            return;
++        }
++    }
++}
++
++/* a pickup actor holding a seed location's item: any kong takes it (the location's own kong rules got it here) */
++static s32 gridRandoActorAnyKong(Actor *actor) {
++    return gRandoGame != NULL && portRandoLocationByFlag(((DropBounceState *)actor->customState)->flagId) != NULL;
++}
+diff --git a/src/global/FCCD0_slot_queue.c b/src/global/FCCD0_slot_queue.c
+index 971eca6..486202c 100644
+--- a/src/global/FCCD0_slot_queue.c
++++ b/src/global/FCCD0_slot_queue.c
+@@ -350,9 +350,15 @@ s32 slotQueueGetValue(u8 index, u8 player) {
+             if (index != 0xA) {
+                 if (index == 0xC) {
+                     value = flagGridSumRows(0x1D5, world, world, kong);
++                    if (portRandoShuffled(RANDO_SHUF_BLUEPRINT)) {
++                        value = portRandoInventory()->blueprints[kong < 5 ? kong : 0]; /* PORT: held, with a seed */
++                    }
+                 }
+             } else {
+                 value = flagGridSumRows(0x225, world, world, kong);
++                if (portRandoShuffled(RANDO_SHUF_MEDAL)) {
++                    value = portRandoInventory()->medals; /* PORT: held, with a seed */
++                }
+             }
+         }
+         break;
+@@ -441,10 +447,10 @@ void slotQueueSetIconAlpha(u8 *alpha, s32 count, s32 slot) {
+     *alpha = 0x7F;
+     if (slot != 8) {
+         if (slot != 0xA) {
+-            if ((slot == 0xC) && (flagGridSumRows(0x1D5, world, world, kong) != 0)) {
++            if ((slot == 0xC) && (portRandoShuffled(RANDO_SHUF_BLUEPRINT) /* PORT */ ? portRandoInventory()->blueprints[kong < 5 ? kong : 0] != 0 : flagGridSumRows(0x1D5, world, world, kong) != 0)) {
+                 *alpha = 0xFF;
+             }
+-        } else if (flagGridSumRows(0x225, world, world, kong) != 0) {
++        } else if (portRandoShuffled(RANDO_SHUF_MEDAL) /* PORT */ ? portRandoInventory()->medals != 0 : flagGridSumRows(0x225, world, world, kong) != 0) {
+             *alpha = 0xFF;
+         }
+     } else if (count < gPlayerInventoryTable[0].kong[kong].goldenBananas[world]) {
+@@ -562,7 +568,11 @@ void slotQueueAddValue(s32 slot, u8 player, s16 delta) {
+                     total = kongInv->coloredBananas[world] + kongInv->bananasDelivered[world];
+                     if ((total >= 0x4B) && ((total - delta) < 0x4B)) {
+                         flagSet(flagGridIndex(0x225, world, gPlayerCharacterId[player]), 1, 0);
+-                        effectShowBananaMedalIcon();
++                        /* PORT: with a seed the medal's location holds an item, given through the flag */
++                        if (portRandoLocationItemType(flagGridIndex(0x225, world, gPlayerCharacterId[player])) < 0 ||
++                            portRandoLocationItemType(flagGridIndex(0x225, world, gPlayerCharacterId[player])) == RANDO_ITEM_MEDAL) {
++                            effectShowBananaMedalIcon();
++                        }
+                     }
+                     if ((total == 0x64) && ((total - delta) < 0x64)) {
+                         sfxAllocateChannel(0xAC, 1.0f);
+diff --git a/src/menu/0_main_state.c b/src/menu/0_main_state.c
+index 7dfe238..d6502b2 100644
+--- a/src/menu/0_main_state.c
++++ b/src/menu/0_main_state.c
+@@ -324,14 +324,24 @@ void menuUpdateOptionsState(MenuState *menu) {
+         break;
+     case 0:
+         if (listContainsS16(4) != 0) {
++            /* PORT: with a seed's blueprints shuffled, the kong's blueprints held (port/src/rando.c) have no level:
++             * each one not yet turned in fills the first free turn-in slot */
++            s32 pending = 0;
++            s32 shuffled = portRandoShuffled(RANDO_SHUF_BLUEPRINT);
++
++            if (shuffled) {
++                pending = portRandoInventory()->blueprints[gPlayerCharacterId[0]] -
++                          flagGridSumRows(0x1FD, 0, 7, gPlayerCharacterId[0]);
++            }
+             playerSaveData = &gPlayerInventoryTable[0].kong[gPlayerCharacterId[0]];
+             for (i = 0; i < 8; i++) {
+-                if (flagGet(flagGridIndex(0x1D5, i, gPlayerCharacterId[0]), 0) != 0) {
++                if (shuffled ? pending > 0 : flagGet(flagGridIndex(0x1D5, i, gPlayerCharacterId[0]), 0) != 0) {
+                     awardFlag = flagGridIndex(0x1FD, i, gPlayerCharacterId[0]);
+                     if (flagGet(awardFlag, 0) == 0) {
+                         flagSet(awardFlag, 1, 0);
+                         playerSaveData->goldenBananas[i]++;
+                         changed = 1;
++                        pending--;
+                     }
+                 }
+             }
+@@ -446,6 +456,9 @@ void menuDispatchAction(void) {
+         camPathIndex = 1;
+         menu->medalCount = flagCountRange(0x1FD, 0x28, 0);
+         menu->pendingMedals = flagGridSumRows(0x1D5, 0, 7, gPlayerCharacterId[0]);
++        if (portRandoShuffled(RANDO_SHUF_BLUEPRINT)) {
++            menu->pendingMedals = portRandoInventory()->blueprints[gPlayerCharacterId[0]]; /* PORT: held, with a seed */
++        }
+         menu->pendingMedals -= flagGridSumRows(0x1FD, 0, 7, gPlayerCharacterId[0]);
+         if (gPreviousMap != 0x1C) {
+             if (flagGet(0x174, 0) == 0) {
+diff --git a/src/menu/1AF0_shop.c b/src/menu/1AF0_shop.c
+index 8e17e6d..4794a52 100644
+--- a/src/menu/1AF0_shop.c
++++ b/src/menu/1AF0_shop.c
+@@ -420,6 +420,9 @@ void menuFormatShopPurchaseText(MenuShopState *state, void *inventory, s32 hasSe
+                     }
+                 } else {
+                     flagCount = flagCountRange(0x225, 0x28, 0);
++                    if (gRandoGame != NULL) {
++                        flagCount = portRandoInventory()->medals; /* PORT: with a seed, the medals held */
++                    }
+                     if (flagCount >= 0xF) {
+                         menuResetSubmenuState(state, &availability);
+                         if (flagGet(0x17B, 0) != 0) {

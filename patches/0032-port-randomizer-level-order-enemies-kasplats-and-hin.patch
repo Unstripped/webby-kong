@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: webby-kong port <port@webby-kong.invalid>
+Date: Thu, 3 Dec 2026 01:31:39 -0700
+Subject: [PATCH] port: randomizer level order, enemies, kasplats and hints
+
+
+diff --git a/src/global/112080_resource_parse.c b/src/global/112080_resource_parse.c
+index 1fdeb4f..89f3998 100644
+--- a/src/global/112080_resource_parse.c
++++ b/src/global/112080_resource_parse.c
+@@ -583,7 +583,7 @@ void resGridBuildGroups(ResQueueActorState *state, ResItem *item, ResParsedList
+ 
+ /* PORT: a line the text tables don't have (a seed's shop offer): queued as kindIndex RES_PORT_TEXT of any table and
+  * laid out from this buffer when its turn comes */
+-static u8 sResPortText[192];
++static u8 sResPortText[512];
+ 
+ void resSetPortText(const char *text) {
+     s32 i;
+diff --git a/src/global/1295B0_spawn_nodes.c b/src/global/1295B0_spawn_nodes.c
+index 08c9d24..097eb41 100644
+--- a/src/global/1295B0_spawn_nodes.c
++++ b/src/global/1295B0_spawn_nodes.c
+@@ -136,8 +136,13 @@ void actorKnockbackFromAttacker(s16 speed) {
+     gCurrentActor->speedXZ = speed;
+ }
+ 
++extern s32 gCurrentMap;
++
+ void spawnNodesInitForMap(void *mapData) {
+-    spawnNodeListInitFromMap(mapData, gZoneTable, gSpawnNodeList);
++    void *rando = portRandoSpawners(gCurrentMap, mapData); /* PORT: a seed's kasplats (port/src/rando.c) */
++
++    spawnNodeListInitFromMap(rando != NULL ? rando : mapData, gZoneTable, gSpawnNodeList);
++    portRandoSpawnersDone(rando);
+ }
+ 
+ void actorAllocBoneRotations(s16 first, s16 count) {
+@@ -1298,6 +1303,7 @@ void spawnNodeListInitFromMap(s16 *data, ZoneTable *zones, SpawnNodeList *nodes)
+             node++;
+         }
+         *(SpawnNodeRecord *)node = *(SpawnNodeRecord *)r;
++        portRandoEnemy(gCurrentMap, (u8 *)node); /* PORT: a seed's enemy rando */
+         r += 11;
+         node->state = node->initialState;
+         node->entryIndex = node->baseEntryIndex;
+@@ -1697,3 +1703,20 @@ const SpawnEntry gSpawnEntryTable[113] = {
+     /* 0x6F */ { 0xA3, 0x3D, 697, { 0, 0 }, 0x00000400, 170, 70, 5, 8, 8, 2, 10, 10, 94, 94, 1, 0 },
+     /* 0x70 */ { 0xA4, 0x62, 796, { 0, 0 }, 0x01000001, 170, 70, 5, 12, 14, 3, 6, 6, 94, 94, 35, 70 },
+ };
++
++/* PORT: the current map's spawners (headless --rando-dump, the enemy and kasplat rando's tests): per spawner its id,
++ * spawn entry index and position; returns the count */
++s32 spawnNodeRandoList(s32 *out, s32 max) {
++    s32 i;
++    s32 n = 0;
++
++    for (i = 0; gSpawnNodeList != NULL && i < gSpawnNodeList->count && n < max; i++) {
++        out[n * 5] = gSpawnNodeList->nodes[i].id;
++        out[n * 5 + 1] = gSpawnNodeList->nodes[i].baseEntryIndex;
++        out[n * 5 + 2] = gSpawnNodeList->nodes[i].x;
++        out[n * 5 + 3] = gSpawnNodeList->nodes[i].y;
++        out[n * 5 + 4] = gSpawnNodeList->nodes[i].z;
++        n++;
++    }
++    return n;
++}
+diff --git a/src/global/2C910.c b/src/global/2C910.c
+index befc0f1..4d6b486 100644
+--- a/src/global/2C910.c
++++ b/src/global/2C910.c
+@@ -189,6 +189,7 @@ Actor *actorFromSpawnNodeOrDefault(s16 nodeId) {
+ 
+ extern struct GfSndState *gSfxFreeSlotHandles[];
+ extern s8 gMenuNextExit;
++extern s32 gCurrentMap;
+ extern u8 gTransitionFadeType;
+ extern s16 gPreviousMap;
+ extern ALBank *gSfxBank;
+@@ -418,12 +419,18 @@ void camPathCommandDispatch(s32 cmd, s32 params01, s32 params23) {
+             break;
+         case 0x29:
+             if (camCueTimerIsRunning() == 0) {
++                s32 exit = 0;
++
++                portRandoExitRemap(gCurrentMap, &a, &exit); /* PORT: a seed's level order (the Isles cannon to Castle) */
+                 menuTransitionToMap(a, b);
+             }
+             break;
+         case 0x43:
+             if (camCueTimerIsRunning() == 0) {
+-                gMenuNextExit = c;
++                s32 exit = c;
++
++                portRandoExitRemap(gCurrentMap, &a, &exit); /* PORT: a seed's level order */
++                gMenuNextExit = exit;
+                 menuTransitionToMap(a, b);
+             }
+             break;
+diff --git a/src/global/8F4B0.c b/src/global/8F4B0.c
+index bd9f2d8..c290f5c 100644
+--- a/src/global/8F4B0.c
++++ b/src/global/8F4B0.c
+@@ -232,8 +232,24 @@ extern s32 gHubReturnExit;
+ extern Actor *gActivePlayerActor;
+ extern u16 D_8076A0A6;
+ 
++/* PORT: a seed's level order sends a loading zone elsewhere (port/src/rando.c portRandoExitRemap): the remapped
++ * destination in `copy`, the trigger's own data left as it is */
++static s16 *actorRandoExitEvent(s16 *eventData, s16 *copy) {
++    s32 map = eventData[0];
++    s32 exit = eventData[1];
++
++    if (!portRandoExitRemap(gCurrentMap, &map, &exit)) {
++        return eventData;
++    }
++    copy[0] = map;
++    copy[1] = exit;
++    copy[2] = eventData[2];
++    return copy;
++}
++
+ void actorCutsceneDispatchEvents(void) {
+     CutsceneActorState *csState;
++    s16 exitCopy[3];
+     s32 i;
+     f32 lerpT;
+     s16 *eventData;
+@@ -252,6 +268,15 @@ void actorCutsceneDispatchEvents(void) {
+ 
+     for (i = 0; i < gActorGlobalState.volumeTriggerQueueCount; i++) {
+         eventData = gActorGlobalState.volumeTriggerQueueId[i];
++        switch (gActorGlobalState.volumeTriggerQueueOp[i]) { /* PORT: the loading zones below, as the seed has them */
++        case 0x3:
++        case 0x4:
++        case 0x5:
++        case 0x7:
++        case 0x15:
++            eventData = actorRandoExitEvent(eventData, exitCopy);
++            break;
++        }
+         switch (gActorGlobalState.volumeTriggerQueueOp[i]) {
+         case 0xFF:
+             csState->fadeTimer = 0;
+diff --git a/src/global/9DD70.c b/src/global/9DD70.c
+index 82d8c94..3c2aa01 100644
+--- a/src/global/9DD70.c
++++ b/src/global/9DD70.c
+@@ -1578,7 +1578,16 @@ void actorHintTextUpdate(void) {
+         } else {
+             textIndex = frameTimingGetMapIndex() * 5 + gCsHintIndex + 1;
+         }
+-        resQueueAttachActor(gCurrentActor, 0x29, textIndex);
++        {
++            static char hint[512];
++
++            if (portRandoHint(textIndex, hint, sizeof hint)) { /* PORT: a seed's hints (port/src/rando.c) */
++                resSetPortText(hint);
++                resQueueAttachActor(gCurrentActor, 0x29, RES_PORT_TEXT);
++            } else {
++                resQueueAttachActor(gCurrentActor, 0x29, textIndex);
++            }
++        }
+     }
+     if (gCsHintFinished != 0) {
+         actorDespawn(gCurrentActor);

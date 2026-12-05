@@ -11,8 +11,11 @@
 // - replace(m, bytes): overwrites this save game's EEPROM file in place (report.ts load, the Esc menu's Import save);
 //   the caller reloads, and boot() then uploads it as the newest version.
 // Without the server (plain http.server answers 501/404) the game runs on /saves/dk64.eep in IDBFS alone and toasts a
-// warning; there is no dashboard then.
+// warning; there is no dashboard then. A randomizer seed played without the server (rando/play.ts) gets its own
+// /saves/r<seed key>.eep.
+// - Randomizer saves: seedText() / createSeedSave() / rebindSeed() (tools/saves.py /seed).
 import type { Dk64Module, EmscriptenFS } from './port';
+import { offlineKey, type SaveSeed } from './rando/play';
 import { toast as showToast } from './ui/toast';
 
 const SIZE = 2048;
@@ -38,6 +41,7 @@ export interface Save {
   id: number;
   name?: string;
   resume: ResumePoint | null;
+  seed?: SaveSeed | null;
   [key: string]: unknown;
 }
 
@@ -62,11 +66,15 @@ function toast(msg: string): void {
 }
 
 export function path(): string {
-  return current ? '/saves/s' + current.id + '.eep' : '/saves/dk64.eep';
+  if (current) return '/saves/s' + current.id + '.eep';
+  const seed = state.server === 'unavailable' ? offlineKey() : null;
+  return seed ? '/saves/r' + seed + '.eep' : '/saves/dk64.eep';
 }
 
 export function scope(): string {
-  return current ? '.' + current.id : '';
+  if (current) return '.' + current.id;
+  const seed = state.server === 'unavailable' ? offlineKey() : null;
+  return seed ? '.r' + seed : '';
 }
 
 function saveUrl(save: Save, suffix = ''): string {
@@ -244,6 +252,56 @@ export async function putResume(resume: ResumePoint | null): Promise<void> {
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!r.ok) throw new Error('save server HTTP ' + r.status);
+}
+
+// a randomizer save's .lanky text
+export async function seedText(save: Save): Promise<string> {
+  const r = await call(saveUrl(save, '/seed'), { signal: AbortSignal.timeout(30000) });
+  if (!r.ok) throw new Error('save server HTTP ' + r.status);
+  return r.text();
+}
+
+// a new randomizer save on the server (the game page's dropped seed, the binding prompt's "New save"); null when there
+// is no save server (a static server answers 404 / 405 / 501, or nothing answers)
+export async function createSeedSave(seed: SaveSeed & { lanky: string }, name?: string): Promise<Save | null> {
+  let r: Response;
+  try {
+    r = await call(API, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ name, seed }),
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (err) {
+    if (err instanceof Fatal) throw err;
+    return null;
+  }
+  if (r.status === 404 || r.status === 405 || r.status === 501) return null;
+  return (await json<{ save: Save }>(r)).save;
+}
+
+// this save's seed, compiled by this page to `fingerprint` (rando/play.ts binding 'stale', continued)
+export async function rebindSeed(fingerprint: string): Promise<void> {
+  const save = current;
+  if (!save) return;
+  const data = await json<{ save: Save }>(
+    await call(saveUrl(save, '/seed'), { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ fingerprint }) }),
+  );
+  current = data.save;
+}
+
+// overwrites this save game's EEPROM file before the game starts (rando/play.ts remark)
+export async function writeBeforeStart(FS: EmscriptenFS, bytes: Uint8Array): Promise<void> {
+  FS.writeFile(path(), bytes);
+  const t = Date.now();
+  FS.utime(path(), t, t);
+  await new Promise<void>((resolve, reject) => FS.syncfs(false, (err) => (err ? reject(err) : resolve())));
+}
+
+// "New save" offline: keeps this seed's EEPROM file as <path>.<time>.old and starts without one
+export async function setAsideBeforeStart(FS: EmscriptenFS): Promise<void> {
+  FS.rename(path(), path() + '.' + Date.now() + '.old');
+  await new Promise<void>((resolve, reject) => FS.syncfs(false, (err) => (err ? reject(err) : resolve())));
 }
 
 // the server's resume point from "Exit to dashboard", once: it is cleared on the server as it is used

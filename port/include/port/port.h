@@ -183,4 +183,69 @@ s32 portSpatialPan(void *voice, s32 pan);   /* 0x40 for a voice rendered binaura
 void portSpatialVoiceStart(void *pvoice);   /* a physical voice starts a new sound: its filter history resets */
 u32 portSpatialEnvmix(void *pvoice, void *voice, s32 *retarget); /* END command word, 0: plain envmixer */
 
+/* ---- DK64-Randomizer seeds (port/src/rando.c; web/src/game/rando/; the randomizer patches) ---- */
+#include "port/rando.h"
+extern const RandoGame *gRandoGame; /* NULL: no seed loaded (vanilla) */
+const RandoLocation *portRandoLocationByFlag(s32 flag);
+const RandoLocation *portRandoLocationByObject(s32 map, s32 objectId);
+const RandoLocation *portRandoLocations(u32 *count);
+const RandoItem *portRandoStartItems(u32 *count);
+s32 portRandoExitRemap(s32 container, s32 *map, s32 *exit); /* the seed's level order; 1 when remapped */
+void portRandoEnemy(s32 map, u8 *spawner);            /* the enemy rando's enemy into a spawner record */
+s32 portRandoHint(s32 index, char *out, u32 size);    /* the seed's Wrinkly text `index`; 0: no hints */
+void *portRandoSpawners(s32 map, void *data);        /* the kasplat rando's rewrite of a map's spawners, or NULL */
+void portRandoSpawnersDone(void *rewritten);
+s32 portRandoAssetSize(s32 table, s32 index, s32 size); /* src/global/6AD90 assetLoad: room for the seed's rewrite */
+void portRandoAssetRewrite(s32 table, s32 index, void *buf, u32 size); /* the CB and coin rando's setup and paths */
+s32 spawnNodeRandoList(s32 *out, s32 max); /* src/global/1295B0_spawn_nodes.c: the map's spawners: id, entry, x, y, z */
+const u32 *portRandoFingerprint(void); /* first 16 bytes of the block's SHA-256, as 4 big-endian words */
+const u8 *portRandoHash(void);         /* the seed's display hash digits */
+const RandoInventory *portRandoInventory(void); /* the file's shuffled items, derived from its checked locations */
+void portRandoInventoryDirty(void);    /* a location flag changed, or another file's flags were loaded */
+s32 portRandoLocationChecked(const RandoLocation *l);
+/* the EEPROM image's seed area (src/global/104F0_eeprom.c; eeprom: sEepromSlotBuffer) */
+u32 portRandoEepromTailStart(void);    /* first byte of it; 0x800 without a seed */
+s32 portRandoEepromBind(u8 *eeprom, u32 usedEnd); /* 1: newly marked as the seed's */
+void portRandoEepromClearSlot(u8 *eeprom, s32 slot);
+u32 portRandoGbHigh(u8 *eeprom, s32 slot, s32 kong, s32 world);
+void portRandoSetGbHigh(u8 *eeprom, s32 slot, s32 kong, s32 world, u32 high);
+void portRandoFlagSet(s32 flag, s32 was, s32 now); /* src/global/135D30_flags.c flagSet, bank 0: gives the item */
+s32 portRandoShuffled(u32 bit);                      /* RANDO_SHUF_*: the seed moves this type's items */
+s32 portRandoLocationItemType(s32 flag);             /* RANDO_ITEM_* at the location of `flag`; -1: no location */
+s32 portRandoItemModel(const RandoItem *it);         /* setup object model that shows it; -1: none */
+s32 portRandoItemActor(const RandoItem *it);         /* pickup actor that shows it; 0: none */
+void portRandoObjectModel(s32 map, s32 objectId, s16 *modelType, f32 *scale); /* a setup object's shown item */
+const RandoLocation *portRandoShopOffer(s32 placement); /* an unbought, non-empty shop slot; NULL: none */
+s32 portRandoShopPrice(const RandoLocation *l);       /* coins it costs now (progressive moves: tier price) */
+void portRandoShopBuy(const RandoLocation *l);        /* marks it bought and gives its item */
+void portRandoItemName(const RandoItem *it, char *out, u32 size);
+void portRandoAnnounce(const RandoItem *it);          /* the page's "received" notice */
+/* src/global/112080_resource_parse.c: a dialogue line the text tables don't have, queued as kindIndex RES_PORT_TEXT */
+#define RES_PORT_TEXT 0xFF
+void resSetPortText(const char *text);
+/* game side (src/global/3C10_map_transition.c) */
+void mapRandoApplyGoals(void);                       /* the seed's B. Locker and Troff 'n' Scoff counts */
+void mapRandoRefreshMoves(void);                     /* the held moves into the vanilla inventory fields and flags */
+void mapRandoNewFile(void);                          /* a never-saved file's starting state */
+s32 mapSpecialMoveHeld(u8 moveLevel, s32 special);  /* KongInventory.moveLevel holds special move 1..3 */
+s32 mapHasFairyCamera(void);
+s32 mapHasShockwave(void);
+s32 mapKongOwned(s32 kong);                          /* the kong is playable */
+s32 mapRandoObjects(s32 *out, s32 max);              /* the map's seed-location objects: id, model, x, y, z */
+void mapRandoMoveFields(u8 out[31]);                 /* the kong rows' move fields, melons, coins (--rando-dump) */
+s32 mapRandoCollectables(s32 *out, s32 max);         /* the map's CBs and coins: type, x, y, z (--rando-dump) */
+void mapRandoLevelCounts(s32 out[8]);                /* counted CBs and coins per level (--rando-dump) */
+void mapRandoSetupCounts(s32 map, s32 out[4]);       /* a map's setup: CBs, coins, level, balloons (--rando-dump) */
+void mapRandoDebugReward(s32 flag, s32 spawn);       /* headless --rando-poke: a location's reward without playing */
+void portRandoPoke(s32 flag, s32 spawn);             /* headless: queue one for the game thread */
+s32 portRandoTakePoke(s32 *spawn);                   /* src/global/450_main_loop.c: the queued flag, -1 if none */
+void portRandoPokeCoins(s32 n);                      /* headless --rando-coins: coins for every kong */
+s32 portRandoTakePokeCoins(void);                    /* src/global/450_main_loop.c: the queued coins, 0 if none */
+void portRandoPokeWarp(s32 map, s32 exit);           /* headless --rando-warp: a map transition */
+s32 portRandoTakePokeWarp(s32 *exit);                /* src/global/450_main_loop.c: the queued map, -1 if none */
+/* src/global/F9450_grid_nodes.c: what receiving an item does (the counters and effects it isn't derived for) */
+void gridRandoGive(u8 playerIndex, const RandoItem *item);
+s32 flagMapObjectLookup(s32 map, s32 id);            /* src/global/135D30_flags.c gMapObjectFlags; -1: none */
+s32 flagLookupForMapObject(s16 map, s16 id, s32 *found); /* what flagSetForMapObject would set */
+
 #endif

@@ -43,6 +43,7 @@ static int collect(QsRange *r) {
     portOverlayQsRanges(&s);
     gfxTmemQsRanges(&s);
     gfxBackendQsRanges(&s);
+    portRandoQsRanges(&s);
     return s.n;
 }
 

@@ -46,13 +46,20 @@ tasks, map, mode, overlay, audio peak, last error, actor count, player position)
 | `--trace MASK` | Print game trace events (`PORT_TRACE`): 1 = map transitions, 2 = camera paths, 4 = actor spawns |
 | `--qs-save F --qs-load G` | Snapshot after frame F, restore it after frame G and replay from F |
 | `--resume slot,kong,map,exit,hasPos,x,y,z,yaw` | Boot straight into a map at a position |
+| `--resume-again F[:slot]` | At frame F, the `--resume` point again (in file `slot`, if given): the file is reloaded from the saved EEPROM |
 | `--drawdist K` | Draw/spawn distance factor 1..16 (default 4; 1 = N64) |
 | `--audio-rate 22050\|44100` | Synthesizer rate (default 22050 = N64) |
 | `--hrtf 0\|1` | 3D sound for positional effects (default 0; on changes only audio, never game state) |
 | `--progress` | At the end, print the current level's collectable progress |
+| `--rando FILE` | Play a randomizer seed block (`node tools/rando.mjs seed.lanky seed.bin` compiles one; [docs/randomizer.md](randomizer.md)) |
+| `--rando-dump` | At the end, print the seed's state: the file's derived items, checked locations, move fields, the map's spawners, colored bananas and coins, level totals |
+| `--rando-poke F:flag[:1]` | At frame F, `flag` set (a seed location's as if played to), or with `:1` the seed location's reward actor spawned at the player |
+| `--rando-coins F:N` | At frame F, N more coins for every kong (shop tests) |
+| `--rando-warp F:map:exit` | At frame F, a map transition as a door takes it (the map left is the one returned to: shops tell the level from it) |
 
 Input files: lines starting with `#` are comments; every other line is `frame <N> press|release <button>`, with
-buttons `a b z start l r dup ddown dleft dright cup cdown cleft cright`; at most 256 events.
+buttons `a b z start l r dup ddown dleft dright cup cdown cleft cright`, or `frame <N> stick <x> <y>` (-80..80,
+held until the next `stick` line); at most 256 events.
 
 ## Regression scenarios
 
